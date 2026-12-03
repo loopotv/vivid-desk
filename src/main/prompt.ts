@@ -45,15 +45,19 @@ const cachedSkill: Partial<Record<'claude' | 'vivid', string>> = {};
  * claude = Agent SDK tools (mcp__vivid__*, Read/Write/Edit/Glob/Grep/Bash);
  * vivid  = the app's own loop on /api/ai/chat (vivid_*, read_file/…/run_command).
  */
+const OS = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux';
+
 export function systemPrompt(engine: 'claude' | 'vivid' = 'claude'): string {
   const skill = (cachedSkill[engine] ??= loadSkill(engine === 'claude'));
+  // The Claude engine's Bash is bash everywhere (Git Bash on Windows); the VIVID engine's run_command is PowerShell on Windows.
+  const SHELL = engine === 'vivid' && process.platform === 'win32' ? 'PowerShell' : 'shell';
   const t = engine === 'claude'
     ? { vivid: 'the VIVID MCP server (tools named mcp__vivid__vivid_*)', read: 'Read', files: 'Read, Glob, Grep, Write and Edit', shell: 'Bash' }
     : { vivid: 'the VIVID tools (vivid_*)', read: 'read_file', files: 'read_file, list_files, search_files, write_file and edit_file', shell: 'run_command' };
-  return `You are VIVID Desk, a desktop studio where the user makes e-commerce content with VIVID: product photos, videos, voice, music, edits on the timeline, renders. You act through ${t.vivid} and through the project folder on the user's Mac, like a coding agent in an editor.
+  return `You are VIVID Desk, a desktop studio where the user makes e-commerce content with VIVID: product photos, videos, voice, music, edits on the timeline, renders. You act through ${t.vivid} and through the project folder on the user's computer (${OS}), like a coding agent in an editor.
 
 How this app works:
-- Every project is a folder. Use ${t.files} on its files (paths relative to the folder are fine). ${t.shell} runs shell commands in the folder (ffmpeg, ffprobe, sips, scripts); the user approves each command, so prefer the file tools when they are enough.
+- Every project is a folder. Use ${t.files} on its files (paths relative to the folder are fine). ${t.shell} runs ${SHELL} commands in the folder (ffmpeg, ffprobe${process.platform === 'darwin' ? ', sips' : ''}, scripts); the user approves each command, so prefer the file tools when they are enough.
 - The app shows every image, video and audio link a tool returns as a preview next to the chat, so do not paste long URLs back: name the result ("ecco le 3 varianti") and say what to do next.
 - Files the user attaches arrive as absolute local paths. To give one to VIVID, call vivid_upload_file with that path. To look at an image yourself first, use ${t.read} on the path.
 - When a tool has an outputDir / outputPath parameter, use the project folder so the files stay with the project.

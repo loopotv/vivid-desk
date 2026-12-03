@@ -1,6 +1,6 @@
 {
   "name": "vivid-desk",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "VIVID Desk: desktop studio for e-commerce content with VIVID (agent + project folder)",
   "main": "out/main/index.mjs",
@@ -12,7 +12,8 @@
     "sync-skill": "rm -rf resources/skill && mkdir -p resources/skill && cp -R ../vivid-mcp/skills/vivid-studio/. resources/skill/",
     "app": "electron-vite build && env -u ELECTRON_RUN_AS_NODE electron-vite preview",
     "dist:mac": "electron-vite build && electron-builder --mac",
-    "dist:mac:unsigned": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac -c.mac.notarize=false"
+    "dist:mac:unsigned": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac -c.mac.notarize=false --publish never",
+    "dist:win": "electron-vite build && electron-builder --win --x64 --publish never"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.335",

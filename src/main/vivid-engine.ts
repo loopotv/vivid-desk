@@ -264,3 +264,9 @@ export function transcript(items: Array<{ kind: string; text?: string; name?: st
   if (s.length > max) s = `…\n${s.slice(-max)}`;
   return s;
 }
+
+/** Names of the vivid-mcp tools (smoke test: the bundled server starts and answers). */
+export async function mcpToolNames(cfg: StdioConfig): Promise<string[]> {
+  const { tools } = await mcp(cfg);
+  return tools.map((t) => t.name);
+}

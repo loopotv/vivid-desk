@@ -30,3 +30,12 @@ mac:
   # Signing: a "Developer ID Application" certificate in the keychain is picked up automatically.
   # Notarization: set APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID (see docs/RELEASE.md).
   notarize: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  # Signing (Azure Trusted Signing) is added once the account is verified: see docs/RELEASE.md.
+nsis:
+  oneClick: true
+  perMachine: false
+  shortcutName: VIVID Desk

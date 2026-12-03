@@ -1,0 +1,72 @@
+import { app, nativeImage, type BrowserWindow } from 'electron';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createProject, projectDir } from './projects';
+import { applyLayout, promote } from './layout';
+import { runLocalTool } from './local-tools';
+import { mcpToolNames } from './vivid-engine';
+import { vividStdio } from './agent';
+
+/**
+ * Smoke test without the model (no credits, no keys): VDESK_SMOKE=<screenshot.png>.
+ * Checks what differs between macOS and Windows: file tools, shell, paths in URLs,
+ * thumbnails, "Definitivo", the bundled vivid-mcp, the file panel. Exit code 1 on failure.
+ */
+export async function smoke(win: BrowserWindow, shot: string) {
+  const results: Array<{ step: string; ok: boolean; info?: string }> = [];
+  const check = async (step: string, fn: () => Promise<string | boolean> | string | boolean) => {
+    try { const r = await fn(); results.push({ step, ok: r !== false, info: typeof r === 'string' ? r.slice(0, 200) : undefined }); }
+    catch (e) { results.push({ step, ok: false, info: e instanceof Error ? e.message : String(e) }); }
+  };
+  await new Promise((r) => win.webContents.once('did-finish-load', () => r(null)));
+  const p = createProject('Prova àccenti & spazi');
+  const dir = projectDir(p.slug);
+  const signal = new AbortController().signal;
+  const tool = async (name: string, args: Record<string, unknown>) => {
+    const r = await runLocalTool(name, dir, args, signal);
+    if (r.isError) throw new Error(`${name}: ${r.text}`);
+    return r.text;
+  };
+
+  await check('layout', () => { applyLayout(dir, p.name); return existsSync(join(dir, '05-lavorazione', 'immagini')) && existsSync(join(dir, '04-previz', 'shots.js')); });
+  await check('write_file', () => tool('write_file', { path: '01-brief/nota.md', content: 'ciao VIVID\nseconda riga\n' }));
+  await check('edit_file', () => tool('edit_file', { path: '01-brief/nota.md', old_text: 'seconda', new_text: 'terza' }));
+  await check('read_file', async () => (await tool('read_file', { path: '01-brief/nota.md' })).includes('terza riga'));
+  await check('list_files', async () => (await tool('list_files', { pattern: '**/*.md' })).includes('01-brief/nota.md'));
+  await check('search_files', async () => (await tool('search_files', { pattern: 'VIVID', glob: '**/*.md' })).includes('01-brief/nota.md:1'));
+  await check('run_command', async () => (await tool('run_command', { command: 'echo vivid-ok' })).includes('vivid-ok'));
+  await check('move_file', () => tool('move_file', { from: '01-brief/nota.md', to: '03-sorgenti/' }));
+
+  const img = join(dir, '05-lavorazione', 'immagini', 'prova immagine.png');
+  await check('png', () => {
+    mkdirSync(join(dir, '05-lavorazione', 'immagini'), { recursive: true });
+    const red = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANBAEB0n6kXAAAAABJRU5ErkJggg==').resize({ width: 256, height: 256 });
+    writeFileSync(img, red.toPNG());
+    return existsSync(img);
+  });
+  // Same encoding as the renderer (App.tsx: enc).
+  const enc = (path: string) => path.replace(/\\/g, '/').replace(/^(?=[A-Za-z]:)/, '/').split('/').map((s, i) => (i === 1 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join('/');
+  const status = (url: string) => win.webContents.executeJavaScript(`fetch(${JSON.stringify(url)}).then(r => r.status + ' ' + r.headers.get('content-type')).catch(e => 'ERR ' + e.message)`) as Promise<string>;
+  await check('vdesk-file', async () => { const s = await status(`vdesk-file://local${enc(img)}`); if (!s.startsWith('200')) throw new Error(s); return s; });
+  await check('vdesk-thumb', async () => { const s = await status(`vdesk-thumb://local${enc(img)}?s=128`); if (!s.startsWith('200')) throw new Error(s); return s; });
+  await check('promote', () => { const to = promote(p, dir, img); return existsSync(to) && /06-definitivi[\\/]immagini/.test(to) ? to : false; });
+  await check('vivid-mcp', async () => { const names = await mcpToolNames(vividStdio()); if (names.length < 20) throw new Error(`solo ${names.length} tool`); return `${names.length} tool`; });
+
+  await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); location.reload()`);
+  await new Promise((r) => setTimeout(r, 2500));
+  await win.webContents.executeJavaScript(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'File')?.click()`).catch(() => {});
+  await new Promise((r) => setTimeout(r, 1500));
+  await check('file panel', async () => {
+    const n = await win.webContents.executeJavaScript(`[...document.querySelectorAll('.ftile')].filter((e) => e.offsetParent !== null).length`) as number;
+    return n >= 7 ? `${n} riquadri` : false;
+  });
+  await check('screenshot', async () => { writeFileSync(shot, (await win.webContents.capturePage()).toPNG()); return shot; });
+
+  const failed = results.filter((r) => !r.ok);
+  const report = JSON.stringify({ platform: process.platform, arch: process.arch, results }, null, 2);
+  // Also on disk: a Windows GUI app's stdout may not reach the terminal that launched it.
+  writeFileSync(`${shot}.json`, report);
+  console.log(report);
+  console.log(failed.length ? `SMOKE FAILED: ${failed.map((f) => f.step).join(', ')}` : 'SMOKE OK');
+  app.exit(failed.length ? 1 : 0);
+}

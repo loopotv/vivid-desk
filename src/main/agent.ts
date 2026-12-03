@@ -58,9 +58,11 @@ function approvalReason(tool: string, input: Record<string, unknown>, dir: strin
 function bundledMcp(): string | undefined {
   try { return join(dirname(createRequire(import.meta.url).resolve('vivid-mcp/package.json')), 'dist', 'index.js'); } catch { return undefined; }
 }
-function vividStdio(): StdioConfig {
+export function vividStdio(): StdioConfig {
   const key = getVividKey();
+  // The whole environment: on Windows Node needs SystemRoot, APPDATA and friends.
   const env: Record<string, string> = {
+    ...(Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && k !== 'ELECTRON_RUN_AS_NODE')) as Record<string, string>),
     PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
     HOME: process.env.HOME ?? homedir(),
     VIVID_API_URL: getSettings().apiUrl,
@@ -74,6 +76,13 @@ function vividStdio(): StdioConfig {
   return { command: 'npx', args: ['-y', 'vivid-mcp@latest'], env };
 }
 const vividServer = (): McpServerConfig => ({ type: 'stdio', ...vividStdio(), timeout: 10 * 60_000 });
+
+/** Claude Code on Windows runs its Bash tool through Git Bash (Git for Windows). */
+function gitBash(): string | undefined {
+  if (process.platform !== 'win32') return undefined;
+  const pf = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs')].filter(Boolean) as string[];
+  return [process.env.CLAUDE_CODE_GIT_BASH_PATH, ...pf.map((d) => join(d, 'Git', 'bin', 'bash.exe'))].find((p) => p && existsSync(p));
+}
 
 /** Attached images, downscaled, for the VIVID engine (the Claude engine reads them with Read). */
 function imageParts(paths: string[]): ChatPart[] {
@@ -177,6 +186,7 @@ export async function send(project: Project, text: string, attachments: string[]
     running.delete(slug); saveProject(project); emit({ type: 'busy', slug, busy: false });
     return;
   }
+  const bash = gitBash();
   const tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   let textItem: Extract<ChatItem, { kind: 'text' }> | null = null;
 
@@ -188,7 +198,7 @@ export async function send(project: Project, text: string, attachments: string[]
         effort: settings.effort,
         cwd: dir,
         systemPrompt: systemPrompt('claude'),
-        tools: ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'],
+        tools: ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(process.platform !== 'win32' || bash ? ['Bash'] : [])],
         mcpServers: { vivid: vividServer() },
         // Only vivid: no ~/.claude settings, no .mcp.json, no claude.ai connectors (they were ~60k tokens a turn).
         settingSources: [],
@@ -201,7 +211,8 @@ export async function send(project: Project, text: string, attachments: string[]
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: undefined,
-          CLAUDE_AGENT_SDK_CLIENT_APP: 'vivid-desk/0.1.0',
+          CLAUDE_AGENT_SDK_CLIENT_APP: 'vivid-desk/0.4.0',
+          ...(bash ? { CLAUDE_CODE_GIT_BASH_PATH: bash } : {}),
           ...(anthropicKey ? { ANTHROPIC_API_KEY: anthropicKey } : {}),
         },
       },

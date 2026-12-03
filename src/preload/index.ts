@@ -44,6 +44,8 @@ const api = {
     pathOf: (f: File) => webUtils.getPathForFile(f),
   },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),
+  platform: process.platform as string,
+  sep: process.platform === 'win32' ? '\\' : '/',
 };
 
 contextBridge.exposeInMainWorld('desk', api);

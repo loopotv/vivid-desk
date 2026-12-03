@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { Account, AgentEvent, ChatItem, DirEntry, Media, ModelOption, Project, ProjectSummary, Settings } from './types';
 
 const desk = window.desk;
+/** Paths come from the OS: "/" on macOS, "\\" on Windows. */
+const base = (p: string) => p.split(/[\\/]/).pop() ?? '';
+const REVEAL = desk.platform === 'win32' ? 'Esplora risorse' : desk.platform === 'darwin' ? 'Finder' : 'Cartella';
 
 const TOOL_LABEL: Record<string, string> = {
   vivid_generate_image: 'Genera immagine', vivid_generate_video: 'Genera video', vivid_generate_music: 'Genera musica',
@@ -19,7 +22,7 @@ const TOOL_LABEL: Record<string, string> = {
 function toolHint(name: string, input: unknown): string {
   const i = (input ?? {}) as Record<string, unknown>;
   const p = i.file_path ?? i.path ?? i.pattern;
-  if (['Read', 'read_file', 'Write', 'write_file', 'Edit', 'edit_file'].includes(name) && typeof p === 'string') return p.split('/').pop() ?? '';
+  if (['Read', 'read_file', 'Write', 'write_file', 'Edit', 'edit_file'].includes(name) && typeof p === 'string') return base(p);
   if (name === 'move_file' && typeof i.to === 'string') return `→ ${i.to}`;
   if (['Glob', 'Grep', 'list_files', 'search_files'].includes(name) && typeof i.pattern === 'string') return i.pattern;
   if ((name === 'Bash' || name === 'run_command') && typeof i.command === 'string') return i.command.length > 70 ? `${i.command.slice(0, 67)}…` : i.command;
@@ -27,7 +30,8 @@ function toolHint(name: string, input: unknown): string {
 }
 const IMG = /\.(png|jpe?g|webp|gif|avif|heic|tiff?)$/i; const VID = /\.(mp4|mov|webm|m4v)$/i; const AUD = /\.(mp3|wav|m4a|aac|ogg)$/i;
 const PAGE = /\.html?$/i; const TEXT = /\.(md|txt|json|js|mjs|ts|css|csv|srt|vtt|ya?ml)$/i;
-const enc = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+// "C:\\x\\a.png" → "/C:/x/a.png"; the main process turns it back (urlPath in index.ts).
+const enc = (path: string) => path.replace(/\\/g, '/').replace(/^(?=[A-Za-z]:)/, '/').split('/').map((s, i) => (i === 1 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join('/');
 const fileUrl = (path: string) => `vdesk-file://local${enc(path)}`;
 const thumbUrl = (path: string, mtime = 0, size = 360) => `vdesk-thumb://local${enc(path)}?s=${size}&m=${Math.round(mtime)}`;
 const localMedia = (path: string, extra: Partial<Media> = {}): Media | null => {
@@ -37,7 +41,8 @@ const localMedia = (path: string, extra: Partial<Media> = {}): Media | null => {
 /** Local copy first (it never expires), the remote link as fallback. */
 const srcOf = (m: Media) => (m.path ? fileUrl(m.path) : m.url);
 const fmtSize = (b?: number) => (b === undefined ? '' : b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
-const WORK = '/05-lavorazione/'; const FINAL = '/06-definitivi/';
+const FINAL_DIR = /[\\/]06-definitivi[\\/]/;
+const isFinal = (p?: string) => !!p && FINAL_DIR.test(p);
 const label = (n: string) => TOOL_LABEL[n] ?? n.replace(/^vivid_/, '').replace(/_/g, ' ');
 
 /* ---------- tiny, safe markdown: **bold**, `code`, [link](url), bare URLs, paragraphs ---------- */
@@ -81,7 +86,7 @@ function MediaThumb({ m, onOpen, size = 'md' }: { m: Media; onOpen: (m: Media) =
       {m.kind === 'audio' && <span className="thumb-glyph">♪</span>}
       {m.kind === 'file' && <span className="thumb-glyph">⇩</span>}
       <span className="thumb-kind">{m.kind === 'image' ? 'IMG' : m.kind === 'video' ? 'VID' : m.kind === 'audio' ? 'AUD' : 'FILE'}</span>
-      {m.path?.includes(FINAL) && <span className="thumb-final" title="In 06-definitivi">★</span>}
+      {isFinal(m.path) && <span className="thumb-final" title="In 06-definitivi">★</span>}
     </button>
   );
 }
@@ -114,7 +119,7 @@ function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved }
   }, [onClose, onIndex, index, items.length]);
   if (!m) return null;
   const src = srcOf(m);
-  const name = m.path?.split('/').pop() ?? m.assetId ?? '';
+  const name = (m.path && base(m.path)) || m.assetId || '';
   const promote = async () => {
     if (!slug || !m.path) return;
     try { onMoved(m.path, await desk.files.promote(slug, m.path)); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
@@ -142,9 +147,9 @@ function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved }
           {err && <span className="err small">{err}</span>}
           <span className="spacer" />
           {(m.kind === 'image' || m.kind === 'video' || m.kind === 'audio') && <button className="ghost" onClick={() => onUse(m)}>Usa nel messaggio</button>}
-          {m.path && slug && !m.path.includes(FINAL) && (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio') && <button className="ghost accent" onClick={promote} title="Sposta in 06-definitivi">★ Definitivo</button>}
+          {m.path && slug && !isFinal(m.path) && (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio') && <button className="ghost accent" onClick={promote} title="Sposta in 06-definitivi">★ Definitivo</button>}
           {m.path && slug && <button className="ghost" onClick={trash}>{sure ? 'Sicuro? Cestino' : 'Cestino'}</button>}
-          {m.path && <button className="ghost" onClick={() => desk.files.reveal(m.path!)}>Finder</button>}
+          {m.path && <button className="ghost" onClick={() => desk.files.reveal(m.path!)}>{REVEAL}</button>}
           <button className="ghost" onClick={() => (m.path ? desk.files.open(m.path) : desk.openUrl(m.url))}>Apri</button>
           <button className="ghost" onClick={onClose}>Chiudi</button>
         </div>
@@ -186,7 +191,7 @@ function Item({ item, onOpen }: { item: ChatItem; onOpen: (m: Media) => void }) 
       return (
         <div className="msg-user">
           <div className="bubble">{item.text}</div>
-          {item.attachments.length > 0 && <div className="attach-list">{item.attachments.map((a) => <span key={a} className="chip" title={a}>{a.split('/').pop()}</span>)}</div>}
+          {item.attachments.length > 0 && <div className="attach-list">{item.attachments.map((a) => <span key={a} className="chip" title={a}>{base(a)}</span>)}</div>}
         </div>
       );
     case 'text':
@@ -290,15 +295,15 @@ function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick
   useEffect(() => { void desk.projects.hasLayout(project.slug).then(setLayout); }, [project.slug, tick]);
   useEffect(() => { if (view === 'tree') void desk.files.list(project.slug).then(setEntries); }, [project.slug, tick, view]);
   const setV = (v: 'grid' | 'tree') => { setView(v); localStorage.setItem('fileView', v); };
-  const rel = cwd.startsWith(root) ? cwd.slice(root.length).split('/').filter(Boolean) : [];
+  const rel = cwd.startsWith(root) ? cwd.slice(root.length).split(/[\\/]/).filter(Boolean) : [];
   const prepare = async () => { await desk.projects.applyLayout(project.slug); setLayout(true); };
   return (
     <div className="files">
       <div className="files-bar">
         <nav className="crumbs">
-          <button onClick={() => setCwd(root)} title={root}>{root.split('/').pop() || 'cartella'}</button>
+          <button onClick={() => setCwd(root)} title={root}>{base(root) || 'cartella'}</button>
           {view === 'grid' && rel.map((part, i) => (
-            <span key={i}><span className="faint"> / </span><button onClick={() => setCwd(`${root}/${rel.slice(0, i + 1).join('/')}`)}>{part}</button></span>
+            <span key={i}><span className="faint"> / </span><button onClick={() => setCwd([root, ...rel.slice(0, i + 1)].join(desk.sep))}>{part}</button></span>
           ))}
         </nav>
         <span className="spacer" />
@@ -464,7 +469,7 @@ export function App() {
   const onMoved = async (from: string, to: string | null) => {
     setLightbox((lb) => {
       if (!lb) return lb;
-      const items = to ? lb.items.map((x) => (x.path === from ? { ...x, path: to, ...(x.url.startsWith('vdesk-file:') ? { url: `vdesk-file://local${to.split('/').map(encodeURIComponent).join('/')}` } : {}) } : x)) : lb.items.filter((x) => x.path !== from);
+      const items = to ? lb.items.map((x) => (x.path === from ? { ...x, path: to, ...(x.url.startsWith('vdesk-file:') ? { url: fileUrl(to) } : {}) } : x)) : lb.items.filter((x) => x.path !== from);
       if (!items.length) return null;
       return { items, index: Math.min(lb.index, items.length - 1) };
     });
@@ -555,7 +560,7 @@ export function App() {
           {project && <>
             {settings && <ModelSelect className="model-pick" models={settings.models} value={settings.model} onChange={(id) => void setModel(id)} />}
             <span className="faint mono small" title="Speso in questo progetto">${project.costUsd.toFixed(2)}{project.credits ? ` · ${project.credits.toLocaleString('it-IT', { maximumFractionDigits: 2 })} cr` : ''}</span>
-            <button className="ghost" onClick={() => desk.projects.reveal(project.slug)}>Finder</button>
+            <button className="ghost" onClick={() => desk.projects.reveal(project.slug)}>{REVEAL}</button>
             <button className="ghost" disabled={busy} onClick={async () => setProject(await desk.projects.newSession(project.slug))}>Nuova chat</button>
           </>}
         </header>
@@ -584,7 +589,7 @@ export function App() {
 
         <div className="composer">
           {attachments.length > 0 && (
-            <div className="attach-list">{attachments.map((a) => <span key={a} className="chip" title={a}>{a.split('/').pop()}<button onClick={() => setAttachments((x) => x.filter((y) => y !== a))}>×</button></span>)}</div>
+            <div className="attach-list">{attachments.map((a) => <span key={a} className="chip" title={a}>{base(a)}<button onClick={() => setAttachments((x) => x.filter((y) => y !== a))}>×</button></span>)}</div>
           )}
           <div className="composer-row">
             <button className="ghost icon" title="Allega" onClick={async () => { const ps = (await desk.files.pick()) as string[]; setAttachments((a) => [...new Set([...a, ...ps])]); }}>+</button>

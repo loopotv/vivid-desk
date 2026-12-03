@@ -49,7 +49,9 @@ export const LOCAL_TOOLS: LocalToolDef[] = [
   },
   {
     name: 'run_command',
-    description: 'Run a shell command (zsh) in the project folder, e.g. ffmpeg, ffprobe, sips, a script. The user approves each command. Output is capped.',
+    description: process.platform === 'win32'
+      ? 'Run a PowerShell command in the project folder (Windows), e.g. ffmpeg, ffprobe, a script. The user approves each command. Output is capped.'
+      : 'Run a shell command (zsh) in the project folder, e.g. ffmpeg, ffprobe, sips, a script. The user approves each command. Output is capped.',
     parameters: { type: 'object', properties: { command: { type: 'string' }, timeout_seconds: { type: 'integer', description: 'Default 120, max 600' } }, required: ['command'] },
   },
 ];
@@ -164,7 +166,11 @@ function searchFiles(dir: string, a: Record<string, unknown>): LocalResult {
 function runCommand(dir: string, a: Record<string, unknown>, signal: AbortSignal): Promise<LocalResult> {
   const timeout = Math.min(Math.max(Number(a.timeout_seconds) || 120, 5), 600) * 1000;
   return new Promise((done) => {
-    const child = spawn('/bin/zsh', ['-lc', String(a.command ?? '')], { cwd: dir, env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } });
+    const cmd = String(a.command ?? '');
+    const [shell, args] = process.platform === 'win32'
+      ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd]]
+      : ['/bin/zsh', ['-lc', cmd]];
+    const child = spawn(shell, args, { cwd: dir, env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined }, windowsHide: true });
     let out = '';
     const add = (b: Buffer) => { if (out.length < MAX_OUT * 2) out += b.toString(); };
     child.stdout.on('data', add); child.stderr.on('data', add);

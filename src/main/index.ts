@@ -26,8 +26,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 920, minWidth: 980, minHeight: 640,
     backgroundColor: '#050706',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 18 },
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 18 } } : { autoHideMenuBar: true }),
     webPreferences: { preload: join(here, '../preload/index.cjs'), sandbox: false, contextIsolation: true },
   });
   win.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' }; });
@@ -156,14 +155,16 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'vdesk-thumb', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 const thumbs = new Map<string, Buffer>();
+/** URL path → file path: "/Users/x/a.png" on macOS, "/C:/x/a.png" → "C:/x/a.png" on Windows. */
+const urlPath = (u: URL) => { const p = decodeURIComponent(u.pathname); return /^\/[A-Za-z]:/.test(p) ? p.slice(1) : p; };
 void app.whenReady().then(() => {
   protocol.handle('vdesk-file', async (req) => {
-    try { return await net.fetch(pathToFileURL(decodeURIComponent(new URL(req.url).pathname)).toString()); }
+    try { return await net.fetch(pathToFileURL(urlPath(new URL(req.url))).toString()); }
     catch { return new Response(null, { status: 404 }); }
   });
   protocol.handle('vdesk-thumb', async (req) => {
     const u = new URL(req.url);
-    const path = decodeURIComponent(u.pathname);
+    const path = urlPath(u);
     const size = Math.min(Math.max(Number(u.searchParams.get('s')) || 360, 64), 1024);
     try {
       const key = `${path}|${statSync(path).mtimeMs}|${size}`;
@@ -181,6 +182,7 @@ void app.whenReady().then(() => {
   });
   createWindow();
   if (process.env.VDESK_TEST_PROMPT) void selfTest(process.env.VDESK_TEST_PROMPT);
+  else if (process.env.VDESK_SMOKE) void import('./smoke').then((m) => m.smoke(win!, process.env.VDESK_SMOKE!));
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (!win) createWindow(); });
