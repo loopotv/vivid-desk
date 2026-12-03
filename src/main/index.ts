@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell } from 'electron';
 import { statSync, watch, type FSWatcher } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -174,8 +175,15 @@ void app.whenReady().then(() => {
         let img: Electron.NativeImage | null = null;
         try { img = await nativeImage.createThumbnailFromPath(path, { width: size, height: size }); } catch { /* no shell thumbnail */ }
         if (!img || img.isEmpty()) {
-          const full = nativeImage.createFromPath(path);
-          if (full.isEmpty()) throw new Error('no thumbnail');
+          // From the bytes: createFromPath comes back empty on Windows for some paths.
+          const bytes = await readFile(path);
+          const full = nativeImage.createFromBuffer(bytes);
+          if (full.isEmpty()) {
+            // Last resort for images the decoder refuses: the file itself, the <img> scales it.
+            const mime = ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' } as Record<string, string>)[path.split('.').pop()!.toLowerCase()];
+            if (!mime) throw new Error('no thumbnail');
+            return new Response(new Uint8Array(bytes), { headers: { 'content-type': mime, 'cache-control': 'max-age=3600' } });
+          }
           const { width, height } = full.getSize();
           img = width >= height ? full.resize({ width: Math.min(size, width) }) : full.resize({ height: Math.min(size, height) });
         }
