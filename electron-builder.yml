@@ -1,0 +1,32 @@
+appId: tv.vividai.desk
+productName: VIVID Desk
+artifactName: VIVID-Desk-${version}-${arch}.${ext}
+copyright: Copyright © 2026 VIVID
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**
+  - package.json
+  - "!**/*.map"
+# No asar: the app spawns vivid-mcp and the Claude Code binary as child processes from node_modules.
+asar: false
+extraResources:
+  - from: resources/skill
+    to: skill
+  - from: resources/templates
+    to: templates
+mac:
+  category: public.app-category.graphics-design
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # Signing: a "Developer ID Application" certificate in the keychain is picked up automatically.
+  # Notarization: set APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID (see docs/RELEASE.md).
+  notarize: true

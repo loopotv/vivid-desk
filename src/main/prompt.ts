@@ -9,11 +9,27 @@ function skillDir(): string {
   return join(app.getAppPath(), 'resources', 'skill');
 }
 
-function loadSkill(): string {
+/** SKILL.md without its front matter and without "1. Reach the tools" (in the app the tools are always there). */
+function skillBody(dir: string): string {
+  return readFileSync(join(dir, 'SKILL.md'), 'utf8')
+    .replace(/^---[\s\S]*?---\s*/, '')
+    .replace(/\n## 1\. Reach the tools[\s\S]*?(?=\n## 2\.)/, '\n');
+}
+
+export const GUIDES = ['images', 'video', 'audio', 'editing', 'screen-recording'] as const;
+/** One reference of the skill, for the VIVID engine's vivid_guide tool. */
+export function readGuide(topic: string): string | null {
+  if (!(GUIDES as readonly string[]).includes(topic)) return null;
+  try { return readFileSync(join(skillDir(), 'references', `${topic}.md`), 'utf8'); } catch { return null; }
+}
+
+/** claude: the whole skill inline (cached at 1/10 of the price); vivid: SKILL.md only, references on demand. */
+function loadSkill(withRefs: boolean): string {
   const dir = skillDir();
   const parts: string[] = [];
   try {
-    parts.push(readFileSync(join(dir, 'SKILL.md'), 'utf8').replace(/^---[\s\S]*?---\s*/, ''));
+    parts.push(skillBody(dir));
+    if (!withRefs) return parts[0];
     const refs = join(dir, 'references');
     for (const f of readdirSync(refs).filter((x) => x.endsWith('.md')).sort()) {
       parts.push(`<reference file="references/${f}">\n${readFileSync(join(refs, f), 'utf8')}\n</reference>`);
@@ -22,7 +38,7 @@ function loadSkill(): string {
   return parts.join('\n\n');
 }
 
-let cachedSkill: string | null = null;
+const cachedSkill: Partial<Record<'claude' | 'vivid', string>> = {};
 
 /**
  * Static (cacheable) system prompt; the project and its folder arrive in the first message.
@@ -30,11 +46,11 @@ let cachedSkill: string | null = null;
  * vivid  = the app's own loop on /api/ai/chat (vivid_*, read_file/…/run_command).
  */
 export function systemPrompt(engine: 'claude' | 'vivid' = 'claude'): string {
-  cachedSkill ??= loadSkill();
+  const skill = (cachedSkill[engine] ??= loadSkill(engine === 'claude'));
   const t = engine === 'claude'
     ? { vivid: 'the VIVID MCP server (tools named mcp__vivid__vivid_*)', read: 'Read', files: 'Read, Glob, Grep, Write and Edit', shell: 'Bash' }
     : { vivid: 'the VIVID tools (vivid_*)', read: 'read_file', files: 'read_file, list_files, search_files, write_file and edit_file', shell: 'run_command' };
-  return `You are VIVID Desk, a desktop studio where the user (the founder of VIVID) makes e-commerce content with VIVID: product photos, videos, voice, music, edits on the timeline, renders. You act through ${t.vivid} and through the project folder on the user's Mac, like a coding agent in an editor.
+  return `You are VIVID Desk, a desktop studio where the user makes e-commerce content with VIVID: product photos, videos, voice, music, edits on the timeline, renders. You act through ${t.vivid} and through the project folder on the user's Mac, like a coding agent in an editor.
 
 How this app works:
 - Every project is a folder. Use ${t.files} on its files (paths relative to the folder are fine). ${t.shell} runs shell commands in the folder (ffmpeg, ffprobe, sips, scripts); the user approves each command, so prefer the file tools when they are enough.
@@ -43,10 +59,10 @@ How this app works:
 - When a tool has an outputDir / outputPath parameter, use the project folder so the files stay with the project.
 - Every generation costs credits. Before a batch or an expensive video, state the cost from vivid_list_models in one line. The app may ask the user to approve spending calls: if a call is denied, do not retry it, ask what to change.
 - Answer in the user's language (usually Italian). Be brief: a few lines, no headings, no lists unless they help.
-- Generation is asynchronous: start the job, then poll vivid_job_status (or the matching *_status tool) until it is done, instead of asking the user to wait.${engine === 'vivid' ? '\n- Some tools with very large parameters show a short schema: call vivid_tool_schema with their name before the first call, then pass the arguments it describes.' : ''}
+- Generation is asynchronous: start the job, then poll vivid_job_status (or the matching *_status tool) until it is done, instead of asking the user to wait.${engine === 'vivid' ? '\n- Some tools with very large parameters show a short schema: call vivid_tool_schema with their name before the first call, then pass the arguments it describes.\n- The skill below points to references/*.md: read one with vivid_guide({"topic": "images" | "video" | "audio" | "editing" | "screen-recording"}) before working in that area (free).' : ''}
 
 <vivid_skill>
-${cachedSkill}
+${skill}
 </vivid_skill>
 
 The first message of each conversation names the current project and its folder.`;

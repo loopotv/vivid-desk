@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { query, type CanUseTool, type McpServerConfig, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ChatItem, Project } from './projects';
@@ -29,7 +30,7 @@ const FREE = new Set([
   'vivid_render_project', 'vivid_render_status', 'vivid_music_status', 'vivid_product_sheet', 'vivid_record_ui', 'vivid_buy_credits',
 ]);
 const bare = (tool: string) => tool.replace(/^mcp__vivid__/, '');
-const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'read_file', 'list_files', 'search_files', 'vivid_tool_schema']);
+const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'read_file', 'list_files', 'search_files', 'vivid_tool_schema', 'vivid_guide']);
 const FILE_WRITE = new Set(['Write', 'Edit', 'NotebookEdit', 'write_file', 'edit_file']);
 const SHELL = new Set(['Bash', 'run_command']);
 
@@ -53,7 +54,10 @@ function approvalReason(tool: string, input: Record<string, unknown>, dir: strin
   return 'deny';
 }
 
-/** The local vivid-mcp checkout (personal prototype); VDESK_MCP_PATH overrides it, npx is the last resort. */
+/** vivid-mcp bundled with the app; VDESK_MCP_PATH points to a local checkout (dist/index.js) for development. */
+function bundledMcp(): string | undefined {
+  try { return join(dirname(createRequire(import.meta.url).resolve('vivid-mcp/package.json')), 'dist', 'index.js'); } catch { return undefined; }
+}
 function vividStdio(): StdioConfig {
   const key = getVividKey();
   const env: Record<string, string> = {
@@ -62,12 +66,12 @@ function vividStdio(): StdioConfig {
     VIVID_API_URL: getSettings().apiUrl,
     ...(key ? { VIVID_API_KEY: key } : {}),
   };
-  const local = process.env.VDESK_MCP_PATH ?? join(homedir(), 'projects', 'vivid-mcp', 'dist', 'index.js');
-  if (existsSync(local)) {
+  const local = process.env.VDESK_MCP_PATH ?? bundledMcp();
+  if (local && existsSync(local)) {
     // Electron's own binary runs as plain Node: no dependency on the user's PATH when launched from the Dock.
     return { command: process.execPath, args: [local], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
   }
-  return { command: 'npx', args: ['-y', 'vivid-mcp'], env };
+  return { command: 'npx', args: ['-y', 'vivid-mcp@latest'], env };
 }
 const vividServer = (): McpServerConfig => ({ type: 'stdio', ...vividStdio(), timeout: 10 * 60_000 });
 
@@ -168,6 +172,11 @@ export async function send(project: Project, text: string, attachments: string[]
   };
 
   const anthropicKey = getAnthropicKey();
+  if (!anthropicKey && !settings.claudeLogin) {
+    push({ kind: 'error', id: randomUUID(), text: 'Per i modelli Claude serve una API key Anthropic (Impostazioni). In alternativa scegli un modello VIVID, pagato in crediti.' });
+    running.delete(slug); saveProject(project); emit({ type: 'busy', slug, busy: false });
+    return;
+  }
   const tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   let textItem: Extract<ChatItem, { kind: 'text' }> | null = null;
 
@@ -321,6 +330,7 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
       onText: (text) => c.push({ kind: 'text', id: randomUUID(), text }),
       onToolStart: (id, name, input) => { const it: ToolItem = { kind: 'tool', id, name, input, status: 'running' }; tools.set(id, it); c.push(it); },
       onToolEnd: (id, _name, status, out) => { const it = tools.get(id); if (it) finishTool(project, c.push, it, status, out); },
+      onCompact: () => c.push({ kind: 'text', id: randomUUID(), text: '_(Ho riassunto i turni più vecchi per tenere basso il costo: il lavoro e i file restano.)_' }),
       onStep: (cr, m) => {
         credits += cr; usedModel = m;
         project.credits = (project.credits ?? 0) + cr;

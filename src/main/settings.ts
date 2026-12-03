@@ -12,6 +12,12 @@ export interface Settings {
   confirmSpend: boolean;
   hasVividKey: boolean;
   hasAnthropicKey: boolean;
+  /**
+   * Personal builds only (VDESK_CLAUDE_LOGIN=1): without a key the Claude engine uses this Mac's
+   * Claude Code login. Anthropic does not let third-party apps offer claude.ai login, so the
+   * default build needs an Anthropic API key for Claude models.
+   */
+  claudeLogin: boolean;
   /** Where the VIVID key comes from: settings, the VIVID_API_KEY env var, or nowhere. */
   vividKeySource: 'settings' | 'env' | 'none';
 }
@@ -23,8 +29,10 @@ interface Stored {
 }
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
+/** Without an Anthropic key the app starts on a VIVID model billed in credits. */
+export const DEFAULT_VIVID_MODEL = 'vivid:gpt-5.6-luna';
 export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
-/** Claude through the Agent SDK (Claude Code login or Anthropic key). */
+/** Claude through the Agent SDK (Anthropic API key; Claude Code login only with VDESK_CLAUDE_LOGIN=1). */
 export const CLAUDE_MODELS: ModelOption[] = [
   { id: 'claude-opus-5-5', label: 'Opus 5.5', engine: 'claude' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', engine: 'claude' },
@@ -74,11 +82,12 @@ export function getSettings(): Settings {
   return {
     apiUrl: process.env.VDESK_API_URL ?? s.apiUrl ?? 'https://vivid-api.vividoai.workers.dev',
     projectsDir,
-    model: process.env.VDESK_MODEL ?? s.model ?? DEFAULT_MODEL,
+    model: process.env.VDESK_MODEL ?? s.model ?? (process.env.VDESK_CLAUDE_LOGIN === '1' || s.anthropicKeyEnc ? DEFAULT_MODEL : DEFAULT_VIVID_MODEL),
     effort: s.effort ?? 'high',
     confirmSpend: s.confirmSpend ?? true,
     hasVividKey: vividKeySource !== 'none',
     hasAnthropicKey: !!s.anthropicKeyEnc,
+    claudeLogin: process.env.VDESK_CLAUDE_LOGIN === '1',
     vividKeySource,
   };
 }

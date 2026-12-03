@@ -342,9 +342,9 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
           <input type="password" placeholder={settings.hasVividKey ? (settings.vividKeySource === 'env' ? 'presa da VIVID_API_KEY' : '•••• salvata') : 'vk_…'} value={vividKey} onChange={(e) => setVividKey(e.target.value)} />
           <small>Da vividai.tv → Impostazioni → API key. Resta cifrata nel portachiavi del Mac.</small>
         </label>
-        <label>API key Anthropic (facoltativa)
+        <label>API key Anthropic {settings.claudeLogin ? '(facoltativa)' : '(per i modelli Claude)'}
           <input type="password" placeholder={settings.hasAnthropicKey ? '•••• salvata' : 'sk-ant-…'} value={anthropicKey} onChange={(e) => setAnthropicKey(e.target.value)} />
-          <small>Vuota = usa l'accesso di Claude Code già fatto su questo Mac.</small>
+          <small>{settings.claudeLogin ? "Vuota = usa l'accesso di Claude Code già fatto su questo Mac." : 'Da console.anthropic.com. Senza key usa i modelli VIVID, pagati in crediti.'}</small>
           {settings.hasAnthropicKey && <button className="link" onClick={async () => onSaved(await desk.settings.set({ anthropicKey: '' }))}>Rimuovi la key salvata</button>}
         </label>
         <div className="row2">

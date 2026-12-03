@@ -1,8 +1,8 @@
 {
   "name": "vivid-desk",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "VIVID Desk — app desktop personale: chat con Claude collegata solo a vivid-mcp",
+  "description": "VIVID Desk: desktop studio for e-commerce content with VIVID (agent + project folder)",
   "main": "out/main/index.mjs",
   "scripts": {
     "dev": "env -u ELECTRON_RUN_AS_NODE electron-vite dev",
@@ -10,11 +10,14 @@
     "start": "env -u ELECTRON_RUN_AS_NODE electron-vite preview",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "sync-skill": "rm -rf resources/skill && mkdir -p resources/skill && cp -R ../vivid-mcp/skills/vivid-studio/. resources/skill/",
-    "app": "electron-vite build && env -u ELECTRON_RUN_AS_NODE electron-vite preview"
+    "app": "electron-vite build && env -u ELECTRON_RUN_AS_NODE electron-vite preview",
+    "dist:mac": "electron-vite build && electron-builder --mac",
+    "dist:mac:unsigned": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac -c.mac.notarize=false"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.335",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "vivid-mcp": "^0.40.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -23,10 +26,14 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.7.0",
     "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
     "electron-vite": "^2.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "vite": "^5.4.21"
-  }
+  },
+  "license": "Apache-2.0",
+  "author": "VIVID <hello@vividai.tv>",
+  "homepage": "https://github.com/loopotv/vivid-desk"
 }

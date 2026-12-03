@@ -13,7 +13,7 @@ export interface ModelOption { id: string; label: string; engine: 'claude' | 'vi
 export interface DirEntry { name: string; path: string; isDir: boolean; size: number; mtime: number; count?: number }
 export interface Settings {
   apiUrl: string; projectsDir: string; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh'; confirmSpend: boolean;
-  hasVividKey: boolean; hasAnthropicKey: boolean; vividKeySource: 'settings' | 'env' | 'none';
+  hasVividKey: boolean; hasAnthropicKey: boolean; claudeLogin: boolean; vividKeySource: 'settings' | 'env' | 'none';
   models: ModelOption[];
 }
 export interface Account { name?: string; email?: string; plan?: string; credits?: number; error?: string }

@@ -1,0 +1,85 @@
+# VIVID Desk: note di sviluppo
+
+Il README pubblico è in inglese; qui ci sono i dettagli interni.
+
+## Avvio
+
+```bash
+npm install
+npm run app        # build + avvio
+npm run dev        # sviluppo con hot reload del renderer
+```
+
+Al primo avvio si aprono le Impostazioni:
+- **API key VIVID**: `vk_…` da vividai.tv → Impostazioni. Se è già esportata come `VIVID_API_KEY` nella shell da cui lanci l'app, la usa da lì.
+- **API key Anthropic**: serve per i modelli Claude. Solo con `VDESK_CLAUDE_LOGIN=1` (uso personale) una key vuota significa "usa l'accesso di Claude Code di questo Mac": Anthropic non permette alle app di terzi di offrire il login claude.ai, quindi la build pubblica non lo fa.
+- Modello (default: Luna via VIVID senza key Anthropic, Opus 5.5 con key o login), livello di ragionamento, conferma prima delle chiamate che spendono crediti (attiva di default).
+
+## Come è fatta
+
+- `src/main/agent.ts`: un turno è una `query()` dell'Agent SDK con `resume` della sessione del progetto. vivid-mcp gira via stdio con `npx -y vivid-mcp@latest`; `VDESK_MCP_PATH=<checkout>/dist/index.js` usa un checkout locale (eseguito con il binario di Electron, `ELECTRON_RUN_AS_NODE`).
+- Isolamento: `settingSources: []`, `strictMcpConfig`, `disableClaudeAiConnectors`. **Senza quest'ultimo il CLI aggiungeva a ogni turno tutti i connettori claude.ai dell'account (~60k token): un turno costava $0,80–2,80 invece di $0,05–0,15.**
+- Conferma della spesa: `canUseTool` lascia passare i tool gratuiti (`FREE` in agent.ts) e chiede per tutti gli altri.
+- `src/main/prompt.ts`: system prompt statico (cacheabile) = istruzioni dell'app + la skill `vivid-studio` copiata in `resources/skill` (`npm run sync-skill` per aggiornarla). Nome e cartella del progetto vanno nel primo messaggio, non nel system prompt.
+- `src/main/media.ts`: estrae `downloadUrl`/`previewUrl`/`thumbUrl` dai risultati dei tool e decide se è immagine, video o audio (indizio del tool, altrimenti un byte del file).
+- Progetti in `~/Documents/VIVID Desk/<slug>/` con `.vivid-desk.json` (trascritto della UI + id della sessione). La cartella è anche l'`outputDir` per i download.
+
+## Costi
+
+Il prefisso fisso è di circa 80k token, quasi tutto dovuto agli schemi di `vivid_edit_timeline` e `vivid_create_editor_project` (~49k caratteri l'uno). Il primo turno a cache fredda lo scrive in cache (circa $0,65 con Opus 5.5 e cache da 1 h); i turni dopo lo leggono a circa 1/10 del prezzo.
+
+## Test automatico
+
+```bash
+VDESK_PROJECTS_DIR=/tmp/vdesk VDESK_SHOT=/tmp/vdesk/shot.png \
+VDESK_TEST_PROMPT="Quanti crediti ho?" VDESK_TEST_PROMPT2="E quante immagini ho?" \
+VDESK_TEST_ATTACH=/percorso/foto.png npm start
+```
+Crea un progetto, esegue i turni, stampa eventi e consumo, rifiuta ogni richiesta di spesa, fa uno screenshot ed esce.
+
+## Cartelle e modelli VIVID (03/12/2026)
+
+- **Apri cartella…** collega una cartella qualsiasi (come in VSCode). I metadati vanno in `<cartella>/.vivid-desk.json` e l'elenco delle cartelle collegate in `settings.json → linked`. Il pannello **File** mostra l'albero della cartella, con anteprima dei media e `+` per allegare.
+- **Permessi** (uguali nei due motori):
+  - leggere e cercare: libero;
+  - scrivere dentro la cartella: libero; scrivere fuori: chiede;
+  - ogni comando da terminale: chiede;
+  - tool VIVID che spendono crediti: chiedono (si può spegnere nelle impostazioni).
+- **Due motori**, scelti dal menu del modello:
+  - **Claude**: Agent SDK, con abbonamento o key Anthropic. Tool: Read/Glob/Grep/Write/Edit/Bash più vivid-mcp.
+  - **VIVID** (`vivid:<slug>`, cioè Grok, GPT-5.6, Gemini, Kimi, Claude via VIVID): pagato in crediti. Il ciclo agente gira nell'app (`src/main/vivid-engine.ts`) su `POST /api/ai/chat` con `tools`. Il client MCP è verso vivid-mcp; i tool locali sono in `src/main/local-tools.ts`.
+    - Costi (04/12/2026): ogni passaggio rimanda system prompt e tool, quindi sono tenuti corti.
+      - Tool: 8 tool di uso quotidiano (`CORE` in vivid-engine.ts) viaggiano con lo schema completo, gli altri come riga singola; il modello chiama `vivid_tool_schema` e da lì quel tool viaggia completo per il resto della conversazione.
+      - Skill: solo SKILL.md (senza la sezione "Reach the tools"); le references arrivano con `vivid_guide({topic})`.
+      - Contesto: prima del turno corrente i risultati dei tool si accorciano a 1200 caratteri e le immagini diventano una nota. Oltre 100k caratteri (`VDESK_SUMMARY_AT`) i turni vecchi, tranne gli ultimi 2, vengono riassunti dallo stesso modello; il blocco `<project>` con le regole delle cartelle resta.
+      - Misura con Luna, stessa prova: primo turno (5 passaggi) 4,93 → 1,5 crediti, secondo 3,79 → 2,27.
+    - Il motore Claude compatta da solo (Agent SDK) e legge il prefisso dalla cache a 1/10 del prezzo.
+- **Cambio di motore a metà chat**: il nuovo modello riceve un riassunto della chat visibile, non la cronologia interna.
+- **Variabili**:
+  - `VDESK_CLAUDE_LOGIN=1`: motore Claude con il login di Claude Code (solo uso personale);
+  - `VDESK_MCP_PATH`: checkout locale di vivid-mcp;
+  - `VDESK_API_URL`: Worker alternativo, es. `wrangler dev --remote`;
+  - `VDESK_MODEL`: modello da usare;
+  - `VDESK_TEST_DIR`: apre la cartella;
+  - `VDESK_TEST_ALLOW`: motivi di permesso da approvare, es. `Comando da terminale`;
+  - `VDESK_SHOT_FILES=1`: screenshot con il pannello File aperto.
+
+## Struttura del progetto, galleria e previz
+
+Ogni nuovo progetto nasce con queste cartelle (per una cartella aperta con "Apri cartella…" c'è il pulsante **Prepara le cartelle** nel pannello File, che crea solo ciò che manca):
+
+```
+01-brief/        brief, note, riferimenti
+02-brand-kit/    brand.md (palette, font, tono, da evitare): il modello lo legge prima di generare
+03-sorgenti/     foto prodotto, girato, audio originali
+04-previz/       index.html + shots.js: previz three.js delle inquadrature (prodotto.glb facoltativo)
+05-lavorazione/  immagini/ video/ audio/: ogni risultato di VIVID arriva qui da solo
+06-definitivi/   immagini/ video/ audio/: quello che approvi (pulsante ★ Definitivo)
+07-montaggio/    timeline, export, render
+```
+
+- **Download automatico:** i risultati dei tool che generano (generate_*, job_status, retouch, upscale, render…) vengono scaricati in `05-lavorazione/<tipo>/`, una volta per asset (`saved` in `.vivid-desk.json`).
+- **Pannello File:** galleria con miniature QuickLook (`vdesk-thumb://`, anche per i video), elenco ad albero, percorso cliccabile, si aggiorna da solo (fs.watch). Il pulsante ‹ allarga il pannello a metà finestra.
+- **Visore:** ← → tra i file della cartella, misure e durata, ★ Definitivo, Cestino, Finder. Le pagine `.html` (la previz) si aprono dentro l'app e si ricaricano quando il file cambia; `.md`, `.json`, `.js` si leggono come testo.
+- **move_file:** tool locale del motore VIVID per spostare file dentro la cartella senza chiedere conferma.
+- Test: `VDESK_TEST_PROMPT=-` salta il turno, `VDESK_TEST_LAYOUT=1` prepara le cartelle, `VDESK_SHOT_JS="passo;;passo"` esegue JS nella finestra prima dello screenshot.

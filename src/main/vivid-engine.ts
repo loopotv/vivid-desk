@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { LOCAL_TOOLS, runLocalTool } from './local-tools';
+import { GUIDES, readGuide } from './prompt';
 
 /**
  * The VIVID engine: the app runs the agent loop itself on VIVID's
@@ -38,53 +39,115 @@ async function mcp(cfg: StdioConfig) {
 }
 
 /**
- * Tools whose schema is huge (the timeline editors are ~49k characters each)
- * go out as a stub: sending them in full on every step would cost more than
- * the rest of the conversation. The model asks vivid_tool_schema first.
+ * What goes out on every step is paid on every step, so the tool list is kept short:
+ * the everyday tools travel with their full schema, every other one as a one-line stub
+ * (name + first sentence). The model loads a stub with vivid_tool_schema; from then on
+ * that tool travels in full for the rest of the conversation.
  */
-const BIG_SCHEMA = 6000;
-function toolDefs(tools: McpTool[]): { defs: ToolDef[]; full: Map<string, McpTool> } {
-  const full = new Map(tools.map((t) => [t.name, t]));
-  const defs: ToolDef[] = tools.map((t) => {
-    const desc = t.description ?? '';
-    if (JSON.stringify(t.inputSchema).length + desc.length <= BIG_SCHEMA) return { name: t.name, description: desc, parameters: t.inputSchema };
-    const short = desc.split(/\n\s*\n/)[0].slice(0, 700);
-    return {
-      name: t.name,
-      description: `${short}\n\nLarge schema, not shown here: call vivid_tool_schema({"name":"${t.name}"}) before the first call.`,
-      parameters: { type: 'object', properties: {}, additionalProperties: true },
-    };
-  });
-  defs.push({
-    name: 'vivid_tool_schema',
-    description: 'Full description and JSON Schema of a VIVID tool whose parameters are not shown (free).',
-    parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
-  });
-  return { defs, full };
+const CORE = new Set([
+  'vivid_whoami', 'vivid_list_models', 'vivid_generate_image', 'vivid_generate_video', 'vivid_job_status',
+  'vivid_upload_file', 'vivid_list_assets', 'vivid_get_asset',
+]);
+const firstSentence = (d: string) => { const p = d.split(/\n\s*\n/)[0].replace(/\s+/g, ' ').trim(); const m = p.match(/^.{20,220}?[.!?](\s|$)/); return (m ? m[0] : p.slice(0, 220)).trim(); };
+const STUB_PARAMS = { type: 'object', properties: {}, additionalProperties: true };
+
+/** Tools the model already loaded with vivid_tool_schema in this conversation. */
+function loadedTools(history: ChatMessage[]): Set<string> {
+  const out = new Set<string>();
+  for (const m of history) for (const c of m.toolCalls ?? []) if (c.name === 'vivid_tool_schema' && typeof c.arguments?.name === 'string') out.add(c.arguments.name);
+  return out;
 }
 
-/* ---------- history hygiene: stay under the endpoint's limits ---------- */
+function toolDefs(tools: McpTool[], loaded: Set<string>): ToolDef[] {
+  const defs: ToolDef[] = tools.map((t) => {
+    if (CORE.has(t.name) || loaded.has(t.name)) return { name: t.name, description: t.description ?? '', parameters: t.inputSchema };
+    return { name: t.name, description: `${firstSentence(t.description ?? '')} [Call vivid_tool_schema first.]`, parameters: STUB_PARAMS };
+  });
+  defs.push(
+    {
+      name: 'vivid_tool_schema',
+      description: 'Full description and parameters of a VIVID tool marked "Call vivid_tool_schema first" (free). Call it once per tool, then call the tool.',
+      parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+    },
+    {
+      name: 'vivid_guide',
+      description: `How-to guide of the VIVID skill for one area (free): ${GUIDES.join(', ')}.`,
+      parameters: { type: 'object', properties: { topic: { type: 'string', enum: [...GUIDES] } }, required: ['topic'] },
+    },
+  );
+  return defs;
+}
 
-const SOFT_CHARS = 600_000;
-const MAX_MESSAGES = 360;
-function compact(history: ChatMessage[]): ChatMessage[] {
-  const size = () => JSON.stringify(history).length;
-  if (size() > SOFT_CHARS) {
-    // Images already seen and old tool output go first.
-    history = history.map((m, i) => {
-      if (i >= history.length - 4) return m;
-      if (Array.isArray(m.content)) return { ...m, content: m.content.map((p) => (p.type === 'image_url' ? { type: 'text' as const, text: '[immagine già vista]' } : p)) };
-      if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 1500) return { ...m, content: `${m.content.slice(0, 1500)}\n… (accorciato)` };
-      return m;
-    });
+/* ---------- context: keep it small, summarize when it grows ---------- */
+
+const OLD_TOOL_CHARS = 1200;
+/** Start of the current turn: the last user message written by the user (not tool images). */
+const turnStart = (h: ChatMessage[]) => { for (let i = h.length - 1; i >= 0; i--) if (h[i].role === 'user' && (typeof h[i].content === 'string' || (h[i].content as ChatPart[]).some((p) => p.type === 'text' && !p.text.startsWith('(immagine letta')))) return i; return 0; };
+
+/**
+ * Before the current turn, tool output and images are history: long results shrink to their
+ * head (the model can call the tool again), images become a note. Cheap and lossless enough.
+ */
+function slim(history: ChatMessage[]): ChatMessage[] {
+  const cut = turnStart(history);
+  return history.map((m, i) => {
+    if (i >= cut) return m;
+    if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_TOOL_CHARS) return { ...m, content: `${m.content.slice(0, OLD_TOOL_CHARS)}\n… (risultato accorciato: richiama il tool se ti serve tutto)` };
+    if (Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url')) return { ...m, content: m.content.map((p) => (p.type === 'image_url' ? { type: 'text' as const, text: '[immagine già vista]' } : p)) };
+    return m;
+  });
+}
+
+/** Above this size (≈ 25k tokens) the older turns are replaced by a summary written by the same model. */
+const SUMMARY_AT = Number(process.env.VDESK_SUMMARY_AT ?? 100_000);
+const KEEP_TURNS = 2;
+const HARD_CHARS = 600_000;
+
+function render(m: ChatMessage): string {
+  const body = typeof m.content === 'string' ? m.content : m.content.map((p) => (p.type === 'text' ? p.text : '[immagine]')).join('\n');
+  const calls = (m.toolCalls ?? []).map((c) => `→ ${c.name}(${JSON.stringify(c.arguments).slice(0, 300)})`).join('\n');
+  const who = m.role === 'tool' ? 'RISULTATO TOOL' : m.role === 'assistant' ? 'ASSISTENTE' : 'UTENTE';
+  return `${who}: ${body.slice(0, 3000)}${calls ? `\n${calls}` : ''}`;
+}
+
+export interface Compacted { history: ChatMessage[]; credits: number; summarized: boolean }
+
+/** Autocompact: summary of every turn but the last KEEP_TURNS, when the history is past SUMMARY_AT. */
+export async function compactHistory(history: ChatMessage[], call: (messages: ChatMessage[]) => Promise<{ text: string; credits: number }>): Promise<Compacted> {
+  history = slim(history);
+  if (JSON.stringify(history).length <= SUMMARY_AT) return { history, credits: 0, summarized: false };
+  const starts = history.map((m, i) => (m.role === 'user' && typeof m.content === 'string' ? i : -1)).filter((i) => i >= 0);
+  const keepFrom = starts.length > KEEP_TURNS ? starts[starts.length - KEEP_TURNS] : -1;
+  if (keepFrom > 0) {
+    try {
+      const old = history.slice(0, keepFrom).map(render).join('\n\n').slice(-200_000);
+      const { text, credits } = await call([
+        { role: 'system', content: 'You write the working memory of a content-production session so it can continue without the full transcript.' },
+        { role: 'user', content: `Riassumi questa conversazione in italiano, in massimo 400 parole: obiettivo del lavoro, decisioni prese, preferenze dell'utente, file creati o approvati (percorsi esatti), asset e job VIVID (id esatti), cose ancora da fare. Niente premesse.\n\n${old}` },
+      ]);
+      if (text.trim()) {
+        // The project block (folder + layout rules) rides on the first message: keep it.
+        const first = history.find((m) => m.role === 'user');
+        const flat = first ? (typeof first.content === 'string' ? first.content : first.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n')) : '';
+        const project = flat.match(/<project [\s\S]*?<\/project>/)?.[0];
+        return {
+          history: [
+            { role: 'user', content: `${project ? `${project}\n\n` : ''}<riassunto_conversazione note="i turni precedenti, riassunti per risparmiare contesto">\n${text.trim()}\n</riassunto_conversazione>` },
+            { role: 'assistant', content: 'Ok, riprendo da qui.' },
+            ...history.slice(keepFrom),
+          ],
+          credits, summarized: true,
+        };
+      }
+    } catch { /* fall through to the hard trim */ }
   }
-  while ((history.length > MAX_MESSAGES || size() > SOFT_CHARS) && history.length > 4) {
-    // Drop from the start up to the next plain user message, so tool calls keep their results.
+  // Last resort (summary failed, or one huge turn): drop the oldest turns.
+  while (JSON.stringify(history).length > HARD_CHARS && history.length > 4) {
     let cut = history.findIndex((m, i) => i > 0 && m.role === 'user' && typeof m.content === 'string');
     if (cut <= 0) cut = Math.ceil(history.length / 4);
     history = history.slice(cut);
   }
-  return history;
+  return { history, credits: 0, summarized: false };
 }
 
 /* ---------- the loop ---------- */
@@ -101,6 +164,8 @@ export interface VividCtx {
   onToolStart: (id: string, name: string, input: unknown) => void;
   onToolEnd: (id: string, name: string, status: 'done' | 'error' | 'denied', output: string) => void;
   onStep: (credits: number, model: string) => void;
+  /** The older turns were replaced by a summary. */
+  onCompact?: () => void;
 }
 
 const MAX_STEPS = 60;
@@ -108,19 +173,15 @@ const DENIED = "L'utente non ha approvato questa chiamata. Non riprovarla: chied
 
 export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
   const { client, tools } = await mcp(ctx.mcpConfig);
-  const { defs, full } = toolDefs(tools);
-  const allTools = [...defs, ...LOCAL_TOOLS];
-  let history = [...ctx.history, { role: 'user', content: ctx.userContent } as ChatMessage];
-
-  for (let step = 0; step < MAX_STEPS; step++) {
-    if (ctx.signal.aborted) throw new Error('Interrotto.');
-    history = compact(history);
+  const full = new Map(tools.map((t) => [t.name, t]));
+  const chat = async (messages: ChatMessage[], withTools: boolean, maxTokens = 8000) => {
     const res = await fetch(`${ctx.apiUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': ctx.apiKey, 'User-Agent': 'vivid-desk/0.2.0' },
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': ctx.apiKey, 'User-Agent': 'vivid-desk/0.3.0' },
       body: JSON.stringify({
-        model: ctx.model, maxTokens: 8000, reasoningEffort: ctx.effort, tools: allTools,
-        messages: [{ role: 'system', content: ctx.system }, ...history],
+        model: ctx.model, maxTokens, reasoningEffort: withTools ? ctx.effort : 'low',
+        ...(withTools ? { tools: [...toolDefs(tools, loadedTools(messages)), ...LOCAL_TOOLS] } : {}),
+        messages,
       }),
       signal: ctx.signal,
     });
@@ -129,7 +190,22 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
       data?: { text?: string; toolCalls?: ChatToolCall[]; credits?: number; model?: string };
     };
     if (!res.ok || !j.success || !j.data) throw new Error(`VIVID chat ${res.status}: ${j.error ?? 'risposta non valida'}`);
-    const { text = '', toolCalls = [], credits = 0, model = ctx.model } = j.data;
+    return j.data;
+  };
+
+  const c = await compactHistory(ctx.history, async (messages) => {
+    const d = await chat(messages, false, 1500);
+    return { text: d.text ?? '', credits: d.credits ?? 0 };
+  });
+  if (c.credits) ctx.onStep(c.credits, ctx.model);
+  if (c.summarized) ctx.onCompact?.();
+  let history = [...c.history, { role: 'user', content: ctx.userContent } as ChatMessage];
+
+  for (let step = 0; step < MAX_STEPS; step++) {
+    if (ctx.signal.aborted) throw new Error('Interrotto.');
+    // A very long turn: shrink its own older tool output too (the last 4 messages stay whole).
+    if (JSON.stringify(history).length > HARD_CHARS) history = history.map((m, i) => (i < history.length - 4 && m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_TOOL_CHARS ? { ...m, content: `${m.content.slice(0, OLD_TOOL_CHARS)}\n… (accorciato)` } : m));
+    const { text = '', toolCalls = [], credits = 0, model = ctx.model } = await chat([{ role: 'system', content: ctx.system }, ...history], true);
     ctx.onStep(credits, model);
     if (text.trim()) ctx.onText(text.trim());
     history.push({ role: 'assistant', content: text, ...(toolCalls.length ? { toolCalls } : {}) });
@@ -147,7 +223,11 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
         continue;
       }
       let out: string; let isError = false;
-      if (call.name === 'vivid_tool_schema') {
+      if (call.name === 'vivid_guide') {
+        const g = readGuide(String(args.topic ?? ''));
+        out = g ?? `Guida sconosciuta: ${String(args.topic)}. Disponibili: ${GUIDES.join(', ')}`;
+        isError = !g;
+      } else if (call.name === 'vivid_tool_schema') {
         const t = full.get(String(args.name ?? ''));
         out = t ? JSON.stringify({ name: t.name, description: t.description, inputSchema: t.inputSchema }) : `Tool sconosciuto: ${String(args.name)}`;
         isError = !t;
