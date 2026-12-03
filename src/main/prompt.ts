@@ -1,0 +1,49 @@
+import { app } from 'electron';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+function skillDir(): string {
+  const packed = join(process.resourcesPath ?? '', 'skill');
+  if (existsSync(packed)) return packed;
+  return join(app.getAppPath(), 'resources', 'skill');
+}
+
+function loadSkill(): string {
+  const dir = skillDir();
+  const parts: string[] = [];
+  try {
+    parts.push(readFileSync(join(dir, 'SKILL.md'), 'utf8').replace(/^---[\s\S]*?---\s*/, ''));
+    const refs = join(dir, 'references');
+    for (const f of readdirSync(refs).filter((x) => x.endsWith('.md')).sort()) {
+      parts.push(`<reference file="references/${f}">\n${readFileSync(join(refs, f), 'utf8')}\n</reference>`);
+    }
+  } catch { /* the app still works without the skill, just with less know-how */ }
+  return parts.join('\n\n');
+}
+
+let cachedSkill: string | null = null;
+
+/** Static part first (cacheable), project-specific part last. */
+export function systemPrompt(): string {
+  cachedSkill ??= loadSkill();
+  return `You are VIVID Desk, a desktop studio where the user (the founder of VIVID) makes e-commerce content with VIVID: product photos, videos, voice, music, edits on the timeline, renders. Your only way to act is the VIVID MCP server (tools named mcp__vivid__vivid_*), plus Read to look at local files the user drops in.
+
+How this app works:
+- The app shows every image, video and audio link a tool returns as a preview next to the chat, so do not paste long URLs back: name the result ("ecco le 3 varianti") and say what to do next.
+- Files the user attaches arrive as absolute local paths. To give one to VIVID, call vivid_upload_file with that path. To look at an image yourself first, use Read on the path.
+- When a tool has an outputDir / outputPath parameter, use the project folder below so the files stay with the project.
+- Every generation costs credits. Before a batch or an expensive video, state the cost from vivid_list_models in one line. The app may ask the user to approve spending calls: if a call is denied, do not retry it, ask what to change.
+- Answer in the user's language (usually Italian). Be brief: a few lines, no headings, no lists unless they help.
+- Generation is asynchronous: start the job, then poll vivid_job_status (or the matching *_status tool) until it is done, instead of asking the user to wait.
+
+<vivid_skill>
+${cachedSkill}
+</vivid_skill>
+
+The first message of each conversation names the current project and its folder.`;
+}
+
+/** Per-project context, sent with the first message of a session so the system prompt stays byte-identical (cache). */
+export function projectContext(projectName: string, projectDir: string): string {
+  return `<project name=${JSON.stringify(projectName)} folder=${JSON.stringify(projectDir)}>Use this folder as outputDir for downloads.</project>`;
+}
