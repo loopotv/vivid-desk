@@ -50,6 +50,8 @@ export async function smoke(win: BrowserWindow, shot: string) {
   await check('vdesk-file', async () => { const s = await status(`vdesk-file://local${enc(img)}`); if (!s.startsWith('200')) throw new Error(s); return s; });
   await check('vdesk-thumb', async () => { const s = await status(`vdesk-thumb://local${enc(img)}?s=128`); if (!s.startsWith('200')) throw new Error(s); return s; });
   await check('promote', () => { const to = promote(p, dir, img); return existsSync(to) && /06-definitivi[\\/]immagini/.test(to) ? to : false; });
+  // Listing tools needs no account, but vivid-mcp refuses to start without a key (CI has none).
+  process.env.VIVID_API_KEY ??= 'vk_smoke';
   await check('vivid-mcp', async () => { const names = await mcpToolNames(vividStdio()); if (names.length < 20) throw new Error(`solo ${names.length} tool`); return `${names.length} tool`; });
 
   await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); location.reload()`);

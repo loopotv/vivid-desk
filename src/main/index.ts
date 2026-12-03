@@ -170,7 +170,14 @@ void app.whenReady().then(() => {
       const key = `${path}|${statSync(path).mtimeMs}|${size}`;
       let buf = thumbs.get(key);
       if (!buf) {
-        const img = await nativeImage.createThumbnailFromPath(path, { width: size, height: size });
+        // Shell thumbnail first (QuickLook / Windows Explorer, also covers video); images fall back to a plain resize.
+        let img = await nativeImage.createThumbnailFromPath(path, { width: size, height: size }).catch(() => null);
+        if (!img || img.isEmpty()) {
+          const full = nativeImage.createFromPath(path);
+          if (full.isEmpty()) throw new Error('no thumbnail');
+          const { width, height } = full.getSize();
+          img = width >= height ? full.resize({ width: Math.min(size, width) }) : full.resize({ height: Math.min(size, height) });
+        }
         buf = img.toJPEG(80);
         if (thumbs.size > 800) thumbs.delete(thumbs.keys().next().value!);
         thumbs.set(key, buf);

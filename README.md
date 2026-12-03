@@ -23,7 +23,7 @@ Image, video and audio generation is always billed in VIVID credits; prices are 
 
 ## Get started
 
-Requirements: macOS, Node.js 20+, a VIVID account (the API key is in vividai.tv → Settings).
+Requirements to build from source: macOS or Windows, Node.js 20+, a VIVID account (the API key is in vividai.tv → Settings).
 
 ```bash
 git clone https://github.com/loopotv/vivid-desk.git
@@ -44,7 +44,12 @@ Developer notes (Italian): [docs/SVILUPPO.md](docs/SVILUPPO.md).
 
 ## Download
 
-Builds for Apple silicon Macs are on the [Releases](https://github.com/loopotv/vivid-desk/releases) page. Early builds are not signed yet: the first time macOS blocks the app. Open System Settings → Privacy & Security and click **Open Anyway**.
+Installers for Apple silicon Macs (`.dmg`) and Windows x64 (`.exe`) are on the [Releases](https://github.com/loopotv/vivid-desk/releases) page. Early builds are not signed yet:
+
+- **macOS** blocks the app the first time: open System Settings → Privacy & Security and click **Open Anyway**.
+- **Windows** shows "Windows protected your PC": click **More info** → **Run anyway**.
+
+On Windows the Claude engine needs [Git for Windows](https://git-scm.com/download/win) for its shell tool; the VIVID engine uses PowerShell and needs nothing else.
 
 ## Status
 

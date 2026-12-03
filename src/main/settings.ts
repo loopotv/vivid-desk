@@ -61,7 +61,9 @@ export async function listModels(): Promise<ModelOption[]> {
     vividModels = { at: Date.now(), list };
     if (!list.length) vividModels.at = 0;
   }
-  return [...CLAUDE_MODELS, ...vividModels.list];
+  // No key yet (or offline): still show the default VIVID model, so the picker matches the setting.
+  const vivid = vividModels.list.length ? vividModels.list : [{ id: DEFAULT_VIVID_MODEL, label: 'GPT-5.6 Luna', engine: 'vivid' as const }];
+  return [...CLAUDE_MODELS, ...vivid];
 }
 
 const file = () => join(app.getPath('userData'), 'settings.json');

@@ -83,3 +83,11 @@ Ogni nuovo progetto nasce con queste cartelle (per una cartella aperta con "Apri
 - **Visore:** ← → tra i file della cartella, misure e durata, ★ Definitivo, Cestino, Finder. Le pagine `.html` (la previz) si aprono dentro l'app e si ricaricano quando il file cambia; `.md`, `.json`, `.js` si leggono come testo.
 - **move_file:** tool locale del motore VIVID per spostare file dentro la cartella senza chiedere conferma.
 - Test: `VDESK_TEST_PROMPT=-` salta il turno, `VDESK_TEST_LAYOUT=1` prepara le cartelle, `VDESK_SHOT_JS="passo;;passo"` esegue JS nella finestra prima dello screenshot.
+
+## Windows (04/12/2026)
+
+- `run_command` del motore VIVID usa PowerShell (`-NoProfile -ExecutionPolicy Bypass`); il prompt dice al modello su che sistema è.
+- Motore Claude: il Bash di Claude Code su Windows è Git Bash. L'app lo cerca in Program Files / LocalAppData (o `CLAUDE_CODE_GIT_BASH_PATH`); se manca, il tool Bash viene tolto. Non ancora provato su Windows con una chiave vera.
+- URL dei file: `C:\x\a.png` → `vdesk-file://local/C:/x/a.png`; `urlPath` in index.ts toglie la `/` iniziale.
+- La finestra usa i controlli standard di Windows (niente `hiddenInset`).
+- Smoke test: `VDESK_SMOKE=/percorso/shot.png` sull'app impacchettata. Prova file, terminale, URL, miniature, Definitivo, vivid-mcp incluso e pannello File; scrive anche `shot.png.json`; exit 1 se qualcosa fallisce.

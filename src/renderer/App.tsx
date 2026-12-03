@@ -345,17 +345,17 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
         <div className="eyebrow">Impostazioni</div>
         <label>API key VIVID
           <input type="password" placeholder={settings.hasVividKey ? (settings.vividKeySource === 'env' ? 'presa da VIVID_API_KEY' : '•••• salvata') : 'vk_…'} value={vividKey} onChange={(e) => setVividKey(e.target.value)} />
-          <small>Da vividai.tv → Impostazioni → API key. Resta cifrata nel portachiavi del Mac.</small>
+          <small>Da vividai.tv → Impostazioni → API key. {desk.platform === 'darwin' ? 'Resta cifrata nel portachiavi del Mac.' : desk.platform === 'win32' ? 'Resta cifrata con la protezione dati di Windows.' : 'Resta cifrata sul computer.'}</small>
         </label>
         <label>API key Anthropic {settings.claudeLogin ? '(facoltativa)' : '(per i modelli Claude)'}
           <input type="password" placeholder={settings.hasAnthropicKey ? '•••• salvata' : 'sk-ant-…'} value={anthropicKey} onChange={(e) => setAnthropicKey(e.target.value)} />
-          <small>{settings.claudeLogin ? "Vuota = usa l'accesso di Claude Code già fatto su questo Mac." : 'Da console.anthropic.com. Senza key usa i modelli VIVID, pagati in crediti.'}</small>
+          <small>{settings.claudeLogin ? "Vuota = usa l'accesso di Claude Code già fatto su questo computer." : 'Da console.anthropic.com. Senza key usa i modelli VIVID, pagati in crediti.'}</small>
           {settings.hasAnthropicKey && <button className="link" onClick={async () => onSaved(await desk.settings.set({ anthropicKey: '' }))}>Rimuovi la key salvata</button>}
         </label>
         <div className="row2">
           <label>Modello
             <ModelSelect models={settings.models} value={model} onChange={setModel} />
-            <small>{settings.models.find((m) => m.id === model)?.engine === 'vivid' ? `Pagato in crediti VIVID${settings.models.find((m) => m.id === model)?.note ? ` (${settings.models.find((m) => m.id === model)?.note})` : ''}.` : 'Con il tuo accesso Claude.'}</small>
+            <small>{settings.models.find((m) => m.id === model)?.engine === 'vivid' ? `Pagato in crediti VIVID${settings.models.find((m) => m.id === model)?.note ? ` (${settings.models.find((m) => m.id === model)?.note})` : ''}.` : settings.hasAnthropicKey ? 'Con la tua API key Anthropic.' : settings.claudeLogin ? 'Con il tuo accesso Claude.' : 'Serve la API key Anthropic qui sopra.'}</small>
           </label>
           <label>Ragionamento
             <select value={effort} onChange={(e) => setEffort(e.target.value as Settings['effort'])}>
