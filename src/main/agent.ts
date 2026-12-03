@@ -11,7 +11,7 @@ import { projectContext, systemPrompt } from './prompt';
 import { extractMedia, resolveKind } from './media';
 import { isInside, resolveIn } from './local-tools';
 import { runVividTurn, transcript, type ChatPart, type StdioConfig } from './vivid-engine';
-import { nativeImage } from 'electron';
+import { app, nativeImage } from 'electron';
 import { producesResults, saveResult } from './layout';
 
 export type AgentEvent =
@@ -211,7 +211,7 @@ export async function send(project: Project, text: string, attachments: string[]
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: undefined,
-          CLAUDE_AGENT_SDK_CLIENT_APP: 'vivid-desk/0.4.0',
+          CLAUDE_AGENT_SDK_CLIENT_APP: `vivid-desk/${app.getVersion()}`,
           ...(bash ? { CLAUDE_CODE_GIT_BASH_PATH: bash } : {}),
           ...(anthropicKey ? { ANTHROPIC_API_KEY: anthropicKey } : {}),
         },

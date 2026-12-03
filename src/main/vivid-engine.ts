@@ -1,3 +1,4 @@
+import { app } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -177,7 +178,7 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
   const chat = async (messages: ChatMessage[], withTools: boolean, maxTokens = 8000) => {
     const res = await fetch(`${ctx.apiUrl}/api/ai/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': ctx.apiKey, 'User-Agent': 'vivid-desk/0.3.0' },
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': ctx.apiKey, 'User-Agent': `vivid-desk/${app.getVersion()}` },
       body: JSON.stringify({
         model: ctx.model, maxTokens, reasoningEffort: withTools ? ctx.effort : 'low',
         ...(withTools ? { tools: [...toolDefs(tools, loadedTools(messages)), ...LOCAL_TOOLS] } : {}),
