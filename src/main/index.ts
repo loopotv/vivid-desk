@@ -171,7 +171,8 @@ void app.whenReady().then(() => {
       let buf = thumbs.get(key);
       if (!buf) {
         // Shell thumbnail first (QuickLook / Windows Explorer, also covers video); images fall back to a plain resize.
-        let img = await nativeImage.createThumbnailFromPath(path, { width: size, height: size }).catch(() => null);
+        let img: Electron.NativeImage | null = null;
+        try { img = await nativeImage.createThumbnailFromPath(path, { width: size, height: size }); } catch { /* no shell thumbnail */ }
         if (!img || img.isEmpty()) {
           const full = nativeImage.createFromPath(path);
           if (full.isEmpty()) throw new Error('no thumbnail');
@@ -183,8 +184,8 @@ void app.whenReady().then(() => {
         thumbs.set(key, buf);
       }
       return new Response(new Uint8Array(buf), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'max-age=3600' } });
-    } catch {
-      return new Response(null, { status: 404 });
+    } catch (e) {
+      return new Response(e instanceof Error ? e.message : String(e), { status: 404 });
     }
   });
   createWindow();

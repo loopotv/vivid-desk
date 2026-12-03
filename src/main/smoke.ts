@@ -46,7 +46,7 @@ export async function smoke(win: BrowserWindow, shot: string) {
   });
   // Same encoding as the renderer (App.tsx: enc).
   const enc = (path: string) => path.replace(/\\/g, '/').replace(/^(?=[A-Za-z]:)/, '/').split('/').map((s, i) => (i === 1 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join('/');
-  const status = (url: string) => win.webContents.executeJavaScript(`fetch(${JSON.stringify(url)}).then(r => r.status + ' ' + r.headers.get('content-type')).catch(e => 'ERR ' + e.message)`) as Promise<string>;
+  const status = (url: string) => win.webContents.executeJavaScript(`fetch(${JSON.stringify(url)}).then(async r => r.status + ' ' + (r.ok ? r.headers.get('content-type') : '') + ' ' + (r.ok ? '' : (await r.text()).slice(0, 200))).catch(e => 'ERR ' + e.message)`) as Promise<string>;
   await check('vdesk-file', async () => { const s = await status(`vdesk-file://local${enc(img)}`); if (!s.startsWith('200')) throw new Error(s); return s; });
   await check('vdesk-thumb', async () => { const s = await status(`vdesk-thumb://local${enc(img)}?s=128`); if (!s.startsWith('200')) throw new Error(s); return s; });
   await check('promote', () => { const to = promote(p, dir, img); return existsSync(to) && /06-definitivi[\\/]immagini/.test(to) ? to : false; });
