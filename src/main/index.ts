@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell } from 'electron';
 import { statSync, watch, type FSWatcher } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { answerPermission, isBusy, send, stop, type AgentEvent } from './agent';
 import { createProject, listProjects, openFolder, projectDir, readProject, saveProject, unlinkFolder, type Project } from './projects';
@@ -156,7 +156,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 const thumbs = new Map<string, Buffer>();
 /** URL path → file path: "/Users/x/a.png" on macOS, "/C:/x/a.png" → "C:/x/a.png" on Windows. */
-const urlPath = (u: URL) => { const p = decodeURIComponent(u.pathname); return /^\/[A-Za-z]:/.test(p) ? p.slice(1) : p; };
+const urlPath = (u: URL) => { const p = decodeURIComponent(u.pathname); return /^\/[A-Za-z]:/.test(p) ? normalize(p.slice(1)) : p; }; // backslashes for Windows' native APIs
 void app.whenReady().then(() => {
   protocol.handle('vdesk-file', async (req) => {
     try { return await net.fetch(pathToFileURL(urlPath(new URL(req.url))).toString()); }
