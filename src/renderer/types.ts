@@ -1,16 +1,16 @@
 import type { DeskApi } from '../preload/index';
 
-export interface Media { url: string; kind: 'image' | 'video' | 'audio' | 'file'; assetId?: string; path?: string; tool?: string }
+export interface Media { url: string; kind: 'image' | 'video' | 'audio' | 'file' | 'page' | 'text'; assetId?: string; path?: string; tool?: string; size?: number }
 export type ChatItem =
   | { kind: 'user'; id: string; text: string; attachments: string[]; at: number }
   | { kind: 'text'; id: string; text: string }
   | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error' | 'denied'; output?: string; media?: Media[] }
   | { kind: 'error'; id: string; text: string }
   | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string };
-export interface Project { slug: string; name: string; createdAt: number; updatedAt: number; sessionId?: string; items: ChatItem[]; costUsd: number; credits?: number; dir?: string; busy?: boolean }
+export interface Project { slug: string; name: string; createdAt: number; updatedAt: number; sessionId?: string; items: ChatItem[]; costUsd: number; credits?: number; dir?: string; busy?: boolean; /** Absolute path of the project folder (own or linked). */ folder?: string }
 export interface ProjectSummary { slug: string; name: string; updatedAt: number; dir?: string }
 export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
-export interface DirEntry { name: string; path: string; isDir: boolean; size: number }
+export interface DirEntry { name: string; path: string; isDir: boolean; size: number; mtime: number; count?: number }
 export interface Settings {
   apiUrl: string; projectsDir: string; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh'; confirmSpend: boolean;
   hasVividKey: boolean; hasAnthropicKey: boolean; vividKeySource: 'settings' | 'env' | 'none';

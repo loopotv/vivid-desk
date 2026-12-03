@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { nativeImage } from 'electron';
 
 /**
@@ -31,6 +31,11 @@ export const LOCAL_TOOLS: LocalToolDef[] = [
     name: 'edit_file',
     description: 'Replace old_text with new_text in a file. old_text must occur exactly once unless replace_all is true.',
     parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['path', 'old_text', 'new_text'] },
+  },
+  {
+    name: 'move_file',
+    description: 'Move or rename a file or folder (e.g. from 05-lavorazione to 06-definitivi when the user approves a version). Missing folders are created; an existing target is never overwritten.',
+    parameters: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string', description: 'Target path, or a folder ending with /' } }, required: ['from', 'to'] },
   },
   {
     name: 'list_files',
@@ -175,6 +180,17 @@ function runCommand(dir: string, a: Record<string, unknown>, signal: AbortSignal
   });
 }
 
+function moveFile(dir: string, args: Record<string, unknown>): LocalResult {
+  const from = resolveIn(dir, args.from);
+  if (!existsSync(from)) return { text: `Non esiste: ${String(args.from)}`, isError: true };
+  let to = resolveIn(dir, args.to);
+  if (String(args.to).endsWith('/') || (existsSync(to) && statSync(to).isDirectory())) to = join(to, basename(from));
+  if (existsSync(to)) return { text: `Esiste già: ${relative(dir, to)}`, isError: true };
+  mkdirSync(dirname(to), { recursive: true });
+  renameSync(from, to);
+  return { text: `Spostato in ${relative(dir, to)}` };
+}
+
 export async function runLocalTool(name: string, dir: string, args: Record<string, unknown>, signal: AbortSignal): Promise<LocalResult> {
   try {
     switch (name) {
@@ -184,6 +200,7 @@ export async function runLocalTool(name: string, dir: string, args: Record<strin
       case 'list_files': return listFiles(dir, args);
       case 'search_files': return searchFiles(dir, args);
       case 'run_command': return await runCommand(dir, args, signal);
+      case 'move_file': return moveFile(dir, args);
       default: return { text: `Tool sconosciuto: ${name}`, isError: true };
     }
   } catch (e) {
@@ -192,11 +209,18 @@ export async function runLocalTool(name: string, dir: string, args: Record<strin
 }
 
 /** Folder listing for the file panel (one level). */
-export function listDir(dir: string): { name: string; path: string; isDir: boolean; size: number }[] {
+export function listDir(dir: string): { name: string; path: string; isDir: boolean; size: number; mtime: number; count?: number }[] {
   let entries: import('node:fs').Dirent[];
   try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return []; }
   return entries
     .filter((e) => !e.name.startsWith('.') && !SKIP_DIRS.has(e.name))
-    .map((e) => { const p = join(dir, e.name); let size = 0; try { size = e.isDirectory() ? 0 : statSync(p).size; } catch { /* gone */ } return { name: e.name, path: p, isDir: e.isDirectory(), size }; })
+    .map((e) => {
+      const p = join(dir, e.name); let size = 0; let mtime = 0; let count: number | undefined;
+      try {
+        const st = statSync(p); mtime = st.mtimeMs;
+        if (e.isDirectory()) count = readdirSync(p).filter((n) => !n.startsWith('.')).length; else size = st.size;
+      } catch { /* gone */ }
+      return { name: e.name, path: p, isDir: e.isDirectory(), size, mtime, ...(count !== undefined ? { count } : {}) };
+    })
     .sort((x, y) => (x.isDir === y.isDir ? x.name.localeCompare(y.name, 'it') : x.isDir ? -1 : 1));
 }

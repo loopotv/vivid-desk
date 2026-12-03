@@ -56,3 +56,23 @@ Crea un progetto, esegue i turni, stampa eventi e consumo, rifiuta ogni richiest
   - `VDESK_TEST_DIR`: apre la cartella;
   - `VDESK_TEST_ALLOW`: motivi di permesso da approvare, es. `Comando da terminale`;
   - `VDESK_SHOT_FILES=1`: screenshot con il pannello File aperto.
+
+## Struttura del progetto, galleria e previz
+
+Ogni nuovo progetto nasce con queste cartelle (per una cartella aperta con "Apri cartella…" c'è il pulsante **Prepara le cartelle** nel pannello File, che crea solo ciò che manca):
+
+```
+01-brief/        brief, note, riferimenti
+02-brand-kit/    brand.md (palette, font, tono, da evitare): il modello lo legge prima di generare
+03-sorgenti/     foto prodotto, girato, audio originali
+04-previz/       index.html + shots.js: previz three.js delle inquadrature (prodotto.glb facoltativo)
+05-lavorazione/  immagini/ video/ audio/: ogni risultato di VIVID arriva qui da solo
+06-definitivi/   immagini/ video/ audio/: quello che approvi (pulsante ★ Definitivo)
+07-montaggio/    timeline, export, render
+```
+
+- **Download automatico:** i risultati dei tool che generano (generate_*, job_status, retouch, upscale, render…) vengono scaricati in `05-lavorazione/<tipo>/`, una volta per asset (`saved` in `.vivid-desk.json`).
+- **Pannello File:** galleria con miniature QuickLook (`vdesk-thumb://`, anche per i video), elenco ad albero, percorso cliccabile, si aggiorna da solo (fs.watch). Il pulsante ‹ allarga il pannello a metà finestra.
+- **Visore:** ← → tra i file della cartella, misure e durata, ★ Definitivo, Cestino, Finder. Le pagine `.html` (la previz) si aprono dentro l'app e si ricaricano quando il file cambia; `.md`, `.json`, `.js` si leggono come testo.
+- **move_file:** tool locale del motore VIVID per spostare file dentro la cartella senza chiedere conferma.
+- Test: `VDESK_TEST_PROMPT=-` salta il turno, `VDESK_TEST_LAYOUT=1` prepara le cartelle, `VDESK_SHOT_JS="passo;;passo"` esegue JS nella finestra prima dello screenshot.

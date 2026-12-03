@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from 'node:path';
 import { basename } from 'node:path';
 import { getLinked, getSettings, setLinked } from './settings';
+import { applyLayout } from './layout';
 import type { ChatMessage } from './vivid-engine';
 
 /** One entry of the transcript the UI shows. The agent's own history lives in the SDK session (resume). */
@@ -25,6 +26,8 @@ export interface Project {
   items: ChatItem[]; costUsd: number; credits?: number;
   /** Set for a folder the user opened: the project lives there instead of in projectsDir. */
   dir?: string;
+  /** Results already downloaded into 05-lavorazione: assetId (or URL) → local path. */
+  saved?: Record<string, string>;
 }
 export interface ProjectSummary { slug: string; name: string; updatedAt: number; dir?: string }
 
@@ -78,5 +81,6 @@ export function createProject(name: string): Project {
   for (let i = 2; existsSync(projectDir(slug)) && statSync(projectDir(slug)).isDirectory(); i++) slug = `${slugify(name)}-${i}`;
   const p: Project = { slug, name: name.trim() || 'Progetto', createdAt: Date.now(), updatedAt: Date.now(), items: [], costUsd: 0 };
   saveProject(p);
+  applyLayout(projectDir(slug), p.name);
   return p;
 }

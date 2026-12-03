@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { describeLayout, hasLayout } from './layout';
 
 function skillDir(): string {
   const packed = join(process.resourcesPath ?? '', 'skill');
@@ -53,5 +54,6 @@ The first message of each conversation names the current project and its folder.
 
 /** Per-project context, sent with the first message of a session so the system prompt stays byte-identical (cache). */
 export function projectContext(projectName: string, projectDir: string): string {
-  return `<project name=${JSON.stringify(projectName)} folder=${JSON.stringify(projectDir)}>This folder is the workspace: read and write files here, and use it as outputDir for downloads.</project>`;
+  const layout = hasLayout(projectDir) ? `\n${describeLayout()}\n` : ' Use it as outputDir for downloads.';
+  return `<project name=${JSON.stringify(projectName)} folder=${JSON.stringify(projectDir)}>This folder is the workspace: read and write files here.${layout}</project>`;
 }

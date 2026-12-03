@@ -13,23 +13,31 @@ const TOOL_LABEL: Record<string, string> = {
   vivid_share_asset: 'Condividi', vivid_search_sounds: 'Cerca suoni', vivid_analyze_audio: 'Analisi audio', vivid_chat: 'Chiede a un altro modello',
   vivid_tool_schema: 'Legge lo schema di un tool',
   Read: 'Legge file', read_file: 'Legge file', Glob: 'Cerca file', list_files: 'Elenca file', Grep: 'Cerca nel testo', search_files: 'Cerca nel testo',
-  Write: 'Scrive file', write_file: 'Scrive file', Edit: 'Modifica file', edit_file: 'Modifica file', Bash: 'Terminale', run_command: 'Terminale',
+  Write: 'Scrive file', write_file: 'Scrive file', Edit: 'Modifica file', edit_file: 'Modifica file', move_file: 'Sposta file', Bash: 'Terminale', run_command: 'Terminale',
 };
 /** The one line that says what a tool call is about (file name, command…). */
 function toolHint(name: string, input: unknown): string {
   const i = (input ?? {}) as Record<string, unknown>;
   const p = i.file_path ?? i.path ?? i.pattern;
   if (['Read', 'read_file', 'Write', 'write_file', 'Edit', 'edit_file'].includes(name) && typeof p === 'string') return p.split('/').pop() ?? '';
+  if (name === 'move_file' && typeof i.to === 'string') return `→ ${i.to}`;
   if (['Glob', 'Grep', 'list_files', 'search_files'].includes(name) && typeof i.pattern === 'string') return i.pattern;
   if ((name === 'Bash' || name === 'run_command') && typeof i.command === 'string') return i.command.length > 70 ? `${i.command.slice(0, 67)}…` : i.command;
   return '';
 }
-const IMG = /\.(png|jpe?g|webp|gif|avif)$/i; const VID = /\.(mp4|mov|webm|m4v)$/i; const AUD = /\.(mp3|wav|m4a|aac|ogg)$/i;
-const fileUrl = (path: string) => `vdesk-file://local${path.split('/').map(encodeURIComponent).join('/')}`;
-const localMedia = (path: string): Media | null => {
-  const kind = IMG.test(path) ? 'image' : VID.test(path) ? 'video' : AUD.test(path) ? 'audio' : null;
-  return kind ? { url: fileUrl(path), kind, path } : null;
+const IMG = /\.(png|jpe?g|webp|gif|avif|heic|tiff?)$/i; const VID = /\.(mp4|mov|webm|m4v)$/i; const AUD = /\.(mp3|wav|m4a|aac|ogg)$/i;
+const PAGE = /\.html?$/i; const TEXT = /\.(md|txt|json|js|mjs|ts|css|csv|srt|vtt|ya?ml)$/i;
+const enc = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+const fileUrl = (path: string) => `vdesk-file://local${enc(path)}`;
+const thumbUrl = (path: string, mtime = 0, size = 360) => `vdesk-thumb://local${enc(path)}?s=${size}&m=${Math.round(mtime)}`;
+const localMedia = (path: string, extra: Partial<Media> = {}): Media | null => {
+  const kind = IMG.test(path) ? 'image' : VID.test(path) ? 'video' : AUD.test(path) ? 'audio' : PAGE.test(path) ? 'page' : TEXT.test(path) ? 'text' : null;
+  return kind ? { url: fileUrl(path), kind, path, ...extra } : null;
 };
+/** Local copy first (it never expires), the remote link as fallback. */
+const srcOf = (m: Media) => (m.path ? fileUrl(m.path) : m.url);
+const fmtSize = (b?: number) => (b === undefined ? '' : b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
+const WORK = '/05-lavorazione/'; const FINAL = '/06-definitivi/';
 const label = (n: string) => TOOL_LABEL[n] ?? n.replace(/^vivid_/, '').replace(/_/g, ' ');
 
 /* ---------- tiny, safe markdown: **bold**, `code`, [link](url), bare URLs, paragraphs ---------- */
@@ -63,36 +71,81 @@ function Markdown({ text }: { text: string }) {
 
 /* ---------- media ---------- */
 function MediaThumb({ m, onOpen, size = 'md' }: { m: Media; onOpen: (m: Media) => void; size?: 'sm' | 'md' }) {
+  const [src, setSrc] = useState(srcOf(m));
+  useEffect(() => setSrc(srcOf(m)), [m.path, m.url]);
+  const fallback = () => { if (src !== m.url) setSrc(m.url); };
   return (
-    <button className={`thumb thumb-${size} thumb-${m.kind}`} onClick={() => onOpen(m)} title={m.assetId ?? m.url}>
-      {m.kind === 'image' && <img src={m.url} loading="lazy" draggable={false} />}
-      {m.kind === 'video' && <video src={m.url} muted playsInline preload="metadata" onMouseEnter={(e) => void e.currentTarget.play().catch(() => {})} onMouseLeave={(e) => e.currentTarget.pause()} />}
+    <button className={`thumb thumb-${size} thumb-${m.kind}`} onClick={() => onOpen(m)} title={m.path ?? m.assetId ?? m.url}>
+      {m.kind === 'image' && <img src={src} loading="lazy" draggable={false} onError={fallback} />}
+      {m.kind === 'video' && <video src={src} muted playsInline preload="metadata" onError={fallback} onMouseEnter={(e) => void e.currentTarget.play().catch(() => {})} onMouseLeave={(e) => e.currentTarget.pause()} />}
       {m.kind === 'audio' && <span className="thumb-glyph">♪</span>}
       {m.kind === 'file' && <span className="thumb-glyph">⇩</span>}
       <span className="thumb-kind">{m.kind === 'image' ? 'IMG' : m.kind === 'video' ? 'VID' : m.kind === 'audio' ? 'AUD' : 'FILE'}</span>
+      {m.path?.includes(FINAL) && <span className="thumb-final" title="In 06-definitivi">★</span>}
     </button>
   );
 }
 
-function Lightbox({ m, onClose, onUse }: { m: Media; onClose: () => void; onUse: (m: Media) => void }) {
+function TextView({ url }: { url: string }) {
+  const [text, setText] = useState('…');
+  useEffect(() => { void fetch(url).then((r) => r.text()).then((t) => setText(t.length > 200_000 ? `${t.slice(0, 200_000)}\n…` : t)).catch((e) => setText(String(e))); }, [url]);
+  return <pre className="lb-text">{text}</pre>;
+}
+
+interface LightboxProps {
+  items: Media[]; index: number; slug?: string; tick: number;
+  onIndex: (i: number) => void; onClose: () => void; onUse: (m: Media) => void; onMoved: (from: string, to: string | null) => void;
+}
+function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved }: LightboxProps) {
+  const m = items[index];
+  const [meta, setMeta] = useState('');
+  const [sure, setSure] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => { setMeta(''); setSure(false); setErr(''); }, [m?.url, m?.path]);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const k = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if ((e.target as HTMLElement)?.tagName === 'IFRAME') return;
+      if (e.key === 'ArrowRight' && index < items.length - 1) onIndex(index + 1);
+      if (e.key === 'ArrowLeft' && index > 0) onIndex(index - 1);
+    };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  }, [onClose, onIndex, index, items.length]);
+  if (!m) return null;
+  const src = srcOf(m);
+  const name = m.path?.split('/').pop() ?? m.assetId ?? '';
+  const promote = async () => {
+    if (!slug || !m.path) return;
+    try { onMoved(m.path, await desk.files.promote(slug, m.path)); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
+  const trash = async () => {
+    if (!slug || !m.path) return;
+    if (!sure) { setSure(true); return; }
+    try { await desk.files.trash(slug, m.path); onMoved(m.path, null); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+  };
+  const wide = m.kind === 'page' || m.kind === 'text';
   return (
     <div className="lightbox" onClick={onClose}>
-      <div className="lightbox-stage" onClick={(e) => e.stopPropagation()}>
-        {m.kind === 'image' && <img src={m.url} />}
-        {m.kind === 'video' && <video src={m.url} controls autoPlay loop />}
-        {m.kind === 'audio' && <audio src={m.url} controls autoPlay />}
+      {index > 0 && <button className="lb-nav lb-prev" onClick={(e) => { e.stopPropagation(); onIndex(index - 1); }} title="Precedente (←)">‹</button>}
+      {index < items.length - 1 && <button className="lb-nav lb-next" onClick={(e) => { e.stopPropagation(); onIndex(index + 1); }} title="Successivo (→)">›</button>}
+      <div className={`lightbox-stage ${wide ? 'lb-wide' : ''}`} onClick={(e) => e.stopPropagation()}>
+        {m.kind === 'image' && <img key={src} src={src} onLoad={(e) => setMeta(`${e.currentTarget.naturalWidth}×${e.currentTarget.naturalHeight}`)} />}
+        {m.kind === 'video' && <video key={src} src={src} controls autoPlay loop onLoadedMetadata={(e) => setMeta(`${e.currentTarget.videoWidth}×${e.currentTarget.videoHeight} · ${e.currentTarget.duration.toFixed(1)} s`)} />}
+        {m.kind === 'audio' && <audio key={src} src={src} controls autoPlay onLoadedMetadata={(e) => setMeta(`${e.currentTarget.duration.toFixed(1)} s`)} />}
+        {m.kind === 'page' && <iframe key={`${src}-${tick}`} src={src} className="lb-page" />}
+        {m.kind === 'text' && <TextView key={`${src}-${tick}`} url={src} />}
         {m.kind === 'file' && <p className="muted">Anteprima non disponibile.</p>}
         <div className="lightbox-bar">
-          <span className="mono faint">{m.assetId ?? ''}</span>
+          <span className="lb-name mono" title={m.path ?? m.url}>{name}</span>
+          <span className="mono faint">{[meta, fmtSize(m.size), items.length > 1 ? `${index + 1} / ${items.length}` : ''].filter(Boolean).join(' · ')}</span>
+          {err && <span className="err small">{err}</span>}
           <span className="spacer" />
-          <button className="ghost" onClick={() => onUse(m)}>Usa nel messaggio</button>
-          {m.path && <button className="ghost" onClick={() => desk.files.reveal(m.path!)}>Mostra nel Finder</button>}
-          <button className="ghost" onClick={() => (m.url.startsWith('vdesk-file:') && m.path ? desk.files.open(m.path) : desk.openUrl(m.url))}>Apri</button>
+          {(m.kind === 'image' || m.kind === 'video' || m.kind === 'audio') && <button className="ghost" onClick={() => onUse(m)}>Usa nel messaggio</button>}
+          {m.path && slug && !m.path.includes(FINAL) && (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio') && <button className="ghost accent" onClick={promote} title="Sposta in 06-definitivi">★ Definitivo</button>}
+          {m.path && slug && <button className="ghost" onClick={trash}>{sure ? 'Sicuro? Cestino' : 'Cestino'}</button>}
+          {m.path && <button className="ghost" onClick={() => desk.files.reveal(m.path!)}>Finder</button>}
+          <button className="ghost" onClick={() => (m.path ? desk.files.open(m.path) : desk.openUrl(m.url))}>Apri</button>
           <button className="ghost" onClick={onClose}>Chiudi</button>
         </div>
       </div>
@@ -162,20 +215,23 @@ function ModelSelect({ models, value, onChange, className }: { models: ModelOpti
 }
 
 /* ---------- files of the project folder ---------- */
-function FileNode({ e, depth, slug, onOpen, onAttach, tick }: { e: DirEntry; depth: number; slug: string; onOpen: (m: Media) => void; onAttach: (p: string) => void; tick: number }) {
+const glyph = (name: string) => (IMG.test(name) ? '◩' : VID.test(name) ? '▶' : AUD.test(name) ? '♪' : PAGE.test(name) ? '◈' : TEXT.test(name) ? '≡' : '·');
+type Open = (items: Media[], index: number) => void;
+
+function FileNode({ e, depth, slug, onOpen, onAttach, tick }: { e: DirEntry; depth: number; slug: string; onOpen: Open; onAttach: (p: string) => void; tick: number }) {
   const [open, setOpen] = useState(false);
   const [kids, setKids] = useState<DirEntry[] | null>(null);
   useEffect(() => { if (open) void desk.files.list(slug, e.path).then(setKids); }, [open, tick, slug, e.path]);
   const click = () => {
     if (e.isDir) { setOpen(!open); return; }
-    const m = localMedia(e.path);
-    if (m) onOpen(m); else void desk.files.open(e.path);
+    const m = localMedia(e.path, { size: e.size });
+    if (m) onOpen([m], 0); else void desk.files.open(e.path);
   };
   return (
     <>
       <div className="fnode" style={{ paddingLeft: 8 + depth * 14 }}>
         <button className="fname" onClick={click} onDoubleClick={() => !e.isDir && desk.files.open(e.path)} title={e.path}>
-          <span className="ficon">{e.isDir ? (open ? '▾' : '▸') : IMG.test(e.name) ? '◩' : VID.test(e.name) ? '▶' : AUD.test(e.name) ? '♪' : '·'}</span>{e.name}
+          <span className="ficon">{e.isDir ? (open ? '▾' : '▸') : glyph(e.name)}</span>{e.name}
         </button>
         {!e.isDir && <button className="fadd" title="Allega al messaggio" onClick={() => onAttach(e.path)}>+</button>}
       </div>
@@ -183,18 +239,83 @@ function FileNode({ e, depth, slug, onOpen, onAttach, tick }: { e: DirEntry; dep
     </>
   );
 }
-function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick: number; onOpen: (m: Media) => void; onAttach: (p: string) => void }) {
+
+/** Folder view: tiles for sub-folders, QuickLook thumbnails for media, newest first. */
+function FileGrid({ cwd, slug, tick, onCd, onOpen, onAttach }: { cwd: string; slug: string; tick: number; onCd: (p: string) => void; onOpen: Open; onAttach: (p: string) => void }) {
+  const [entries, setEntries] = useState<DirEntry[] | null>(null);
+  useEffect(() => { void desk.files.list(slug, cwd).then(setEntries); }, [slug, cwd, tick]);
+  if (!entries) return null;
+  const dirs = entries.filter((e) => e.isDir);
+  const files = entries.filter((e) => !e.isDir).sort((a, b) => b.mtime - a.mtime);
+  const viewable = files.map((f) => localMedia(f.path, { size: f.size })).filter((x): x is Media => !!x);
+  const open = (f: DirEntry) => {
+    const i = viewable.findIndex((x) => x.path === f.path);
+    if (i >= 0) onOpen(viewable, i); else void desk.files.open(f.path);
+  };
+  if (!dirs.length && !files.length) return <p className="faint small fgrid-empty">Cartella vuota.</p>;
+  return (
+    <div className="fgrid">
+      {dirs.map((d) => (
+        <button key={d.path} className="ftile fdir" onClick={() => onCd(d.path)} title={d.path}>
+          <span className="fdir-icon" />
+          <span className="ftile-name">{d.name}</span>
+          <span className="ftile-sub">{d.count ? `${d.count} elementi` : 'vuota'}</span>
+        </button>
+      ))}
+      {files.map((f) => (
+        <div key={f.path} className="ftile ffile">
+          <button className="ftile-hit" onClick={() => open(f)} onDoubleClick={() => desk.files.open(f.path)} title={f.path}>
+            {IMG.test(f.name) || VID.test(f.name)
+              ? <img className="ftile-img" src={thumbUrl(f.path, f.mtime)} loading="lazy" draggable={false} onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+              : <span className="ftile-glyph">{glyph(f.name)}<small>{f.name.split('.').pop()}</small></span>}
+            {VID.test(f.name) && <span className="thumb-kind">VID</span>}
+          </button>
+          <div className="ftile-foot">
+            <span className="ftile-name" title={f.name}>{f.name}</span>
+            <button className="fadd" title="Allega al messaggio" onClick={() => onAttach(f.path)}>+</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick: number; onOpen: Open; onAttach: (p: string) => void }) {
+  const root = project.folder ?? project.dir ?? '';
+  const [cwd, setCwd] = useState(root);
+  const [view, setView] = useState<'grid' | 'tree'>(() => (localStorage.getItem('fileView') as 'grid' | 'tree') ?? 'grid');
   const [entries, setEntries] = useState<DirEntry[]>([]);
-  const [local, setLocal] = useState(0);
-  useEffect(() => { void desk.files.list(project.slug).then(setEntries); }, [project.slug, tick, local]);
+  const [layout, setLayout] = useState(true);
+  useEffect(() => { setCwd(root); }, [root]);
+  useEffect(() => { void desk.projects.hasLayout(project.slug).then(setLayout); }, [project.slug, tick]);
+  useEffect(() => { if (view === 'tree') void desk.files.list(project.slug).then(setEntries); }, [project.slug, tick, view]);
+  const setV = (v: 'grid' | 'tree') => { setView(v); localStorage.setItem('fileView', v); };
+  const rel = cwd.startsWith(root) ? cwd.slice(root.length).split('/').filter(Boolean) : [];
+  const prepare = async () => { await desk.projects.applyLayout(project.slug); setLayout(true); };
   return (
     <div className="files">
       <div className="files-bar">
-        <span className="mono faint small" title={project.dir}>{(project.dir ?? '').split('/').slice(-2).join('/') || 'cartella del progetto'}</span>
+        <nav className="crumbs">
+          <button onClick={() => setCwd(root)} title={root}>{root.split('/').pop() || 'cartella'}</button>
+          {view === 'grid' && rel.map((part, i) => (
+            <span key={i}><span className="faint"> / </span><button onClick={() => setCwd(`${root}/${rel.slice(0, i + 1).join('/')}`)}>{part}</button></span>
+          ))}
+        </nav>
         <span className="spacer" />
-        <button className="link" onClick={() => setLocal((x) => x + 1)}>Aggiorna</button>
+        <div className="seg">
+          <button className={view === 'grid' ? 'on' : ''} onClick={() => setV('grid')} title="Galleria">▦</button>
+          <button className={view === 'tree' ? 'on' : ''} onClick={() => setV('tree')} title="Elenco">☰</button>
+        </div>
       </div>
-      {entries.length === 0 ? <p className="faint small">Cartella vuota.</p> : entries.map((e) => <FileNode key={e.path} e={e} depth={0} slug={project.slug} onOpen={onOpen} onAttach={onAttach} tick={tick + local} />)}
+      {!layout && cwd === root && (
+        <div className="layout-card">
+          <div><strong>Prepara le cartelle</strong><p className="faint small">brief, brand kit, sorgenti, previz three.js, in lavorazione, definitivi, montaggio. I file che ci sono restano dove sono.</p></div>
+          <button className="primary" onClick={() => void prepare()}>Crea</button>
+        </div>
+      )}
+      {view === 'grid'
+        ? <FileGrid cwd={cwd} slug={project.slug} tick={tick} onCd={setCwd} onOpen={onOpen} onAttach={onAttach} />
+        : entries.length === 0 ? <p className="faint small">Cartella vuota.</p> : entries.map((e) => <FileNode key={e.path} e={e} depth={0} slug={project.slug} onOpen={onOpen} onAttach={onAttach} tick={tick} />)}
     </div>
   );
 }
@@ -266,7 +387,8 @@ export function App() {
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
-  const [lightbox, setLightbox] = useState<Media | null>(null);
+  const [lightbox, setLightbox] = useState<{ items: Media[]; index: number } | null>(null);
+  const [wide, setWide] = useState(() => localStorage.getItem('wideGallery') === '1');
   const [showSettings, setShowSettings] = useState(false);
   const [tab, setTab] = useState<'media' | 'files'>('media');
   const [fileTick, setFileTick] = useState(0);
@@ -317,6 +439,10 @@ export function App() {
     }
   }), [refreshAccount, refreshProjects]);
 
+  // The open project's folder is watched: new files show up without "Aggiorna".
+  useEffect(() => { void desk.files.watch(project?.slug ?? null); }, [project?.slug]);
+  useEffect(() => desk.files.onChanged((slug) => { if (slug === slugRef.current) setFileTick((x) => x + 1); }), []);
+
   useEffect(() => {
     const el = scroller.current;
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) el.scrollTop = el.scrollHeight;
@@ -328,6 +454,24 @@ export function App() {
     const seen = new Set<string>();
     return all.reverse().filter((m) => (seen.has(m.url) ? false : (seen.add(m.url), true)));
   }, [project?.items]);
+
+  const openMedia = (m: Media) => {
+    const i = media.findIndex((x) => x.url === m.url);
+    setLightbox(i >= 0 ? { items: media, index: i } : { items: [m], index: 0 });
+  };
+  const openList = (items: Media[], index: number) => setLightbox({ items, index });
+  /** A file was promoted (to = new path) or trashed (to = null): previews follow it. */
+  const onMoved = async (from: string, to: string | null) => {
+    setLightbox((lb) => {
+      if (!lb) return lb;
+      const items = to ? lb.items.map((x) => (x.path === from ? { ...x, path: to, ...(x.url.startsWith('vdesk-file:') ? { url: `vdesk-file://local${to.split('/').map(encodeURIComponent).join('/')}` } : {}) } : x)) : lb.items.filter((x) => x.path !== from);
+      if (!items.length) return null;
+      return { items, index: Math.min(lb.index, items.length - 1) };
+    });
+    if (project) { const p = (await desk.projects.get(project.slug)) as Project; setProject((cur) => (cur && cur.slug === p.slug ? { ...cur, items: p.items } : cur)); }
+    setFileTick((x) => x + 1);
+  };
+  const toggleWide = () => setWide((w) => { localStorage.setItem('wideGallery', w ? '0' : '1'); return !w; });
 
   if (settings) MODEL_NAMES = Object.fromEntries(settings.models.map((m) => [m.id, m.label]));
   const setModel = async (id: string) => setSettings(await desk.settings.set({ model: id }));
@@ -364,7 +508,7 @@ export function App() {
   };
 
   const useMedia = (m: Media) => {
-    if (m.url.startsWith('vdesk-file:') && m.path) setAttachments((a) => [...new Set([...a, m.path!])]);
+    if (m.path) setAttachments((a) => [...new Set([...a, m.path!])]);
     else setDraft((d) => `${d}${d && !d.endsWith(' ') ? ' ' : ''}[asset ${m.assetId ?? m.url}] `);
     setLightbox(null);
   };
@@ -376,7 +520,7 @@ export function App() {
   };
 
   return (
-    <div className="app" onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop}>
+    <div className={`app ${wide ? 'wide' : ''}`} onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop}>
       <aside className="side">
         <div className="brand"><span className="wordmark">VIVID</span><span className="brand-sub">desk</span></div>
         <div className="new-row">
@@ -426,7 +570,7 @@ export function App() {
             </div>
           )}
           <div className="thread">
-            {project?.items.map((it) => <Item key={it.id} item={it} onOpen={setLightbox} />)}
+            {project?.items.map((it) => <Item key={it.id} item={it} onOpen={openMedia} />)}
             {perms.map((p) => (
               <div key={p.requestId} className="perm">
                 <div className="perm-title">{p.reason}: <strong>{label(p.tool)}</strong></div>
@@ -458,17 +602,19 @@ export function App() {
         <div className="tabs">
           <button className={tab === 'media' ? 'on' : ''} onClick={() => setTab('media')}>Risultati{media.length ? ` · ${media.length}` : ''}</button>
           <button className={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>File</button>
+          <span className="spacer" />
+          <button className="widen" onClick={toggleWide} title={wide ? 'Stringi il pannello' : 'Allarga il pannello'}>{wide ? '›' : '‹'}</button>
         </div>
         {tab === 'media' && (media.length === 0 ? <p className="faint small">Qui compaiono immagini, video e audio che VIVID restituisce in questo progetto.</p> : (
-          <div className="grid">{media.map((m) => <MediaThumb key={m.url} m={m} onOpen={setLightbox} />)}</div>
+          <div className="grid">{media.map((m) => <MediaThumb key={m.url} m={m} onOpen={openMedia} />)}</div>
         ))}
         {tab === 'files' && (project
-          ? <FilePanel project={project} tick={fileTick} onOpen={setLightbox} onAttach={(p) => setAttachments((a) => [...new Set([...a, p])])} />
+          ? <FilePanel project={project} tick={fileTick} onOpen={openList} onAttach={(p) => setAttachments((a) => [...new Set([...a, p])])} />
           : <p className="faint small">Apri un progetto o una cartella.</p>)}
       </aside>
 
       {dragging && <div className="dropzone"><span>Rilascia per allegare</span></div>}
-      {lightbox && <Lightbox m={lightbox} onClose={() => setLightbox(null)} onUse={useMedia} />}
+      {lightbox && <Lightbox items={lightbox.items} index={lightbox.index} slug={project?.slug} tick={fileTick} onIndex={(index) => setLightbox((lb) => lb && { ...lb, index })} onClose={() => setLightbox(null)} onUse={useMedia} onMoved={(f, t) => void onMoved(f, t)} />}
       {showSettings && settings && <SettingsPanel settings={settings} onClose={() => setShowSettings(false)} onSaved={(s) => { setSettings(s); refreshAccount(); }} />}
     </div>
   );

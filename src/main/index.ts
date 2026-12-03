@@ -1,11 +1,13 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell } from 'electron';
+import { statSync, watch, type FSWatcher } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { answerPermission, isBusy, send, stop, type AgentEvent } from './agent';
 import { createProject, listProjects, openFolder, projectDir, readProject, saveProject, unlinkFolder, type Project } from './projects';
 import { getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
-import { listDir } from './local-tools';
+import { isInside, listDir } from './local-tools';
+import { applyLayout, hasLayout, promote } from './layout';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 let win: BrowserWindow | null = null;
@@ -50,8 +52,8 @@ ipcMain.handle('account:get', async () => {
 });
 
 ipcMain.handle('projects:list', () => listProjects());
-ipcMain.handle('projects:create', (_e, name: string) => { const p = createProject(name); open.set(p.slug, p); return p; });
-ipcMain.handle('projects:get', (_e, slug: string) => ({ ...getProject(slug), busy: isBusy(slug) }));
+ipcMain.handle('projects:create', (_e, name: string) => { const p = createProject(name); open.set(p.slug, p); return { ...p, folder: projectDir(p.slug) }; });
+ipcMain.handle('projects:get', (_e, slug: string) => ({ ...getProject(slug), busy: isBusy(slug), folder: projectDir(slug) }));
 ipcMain.handle('projects:rename', (_e, slug: string, name: string) => { const p = getProject(slug); p.name = name; saveProject(p); return p; });
 ipcMain.handle('projects:newSession', (_e, slug: string) => {
   const p = getProject(slug);
@@ -70,6 +72,31 @@ ipcMain.handle('projects:openFolder', async () => {
 ipcMain.handle('projects:unlink', (_e, slug: string) => { if (isBusy(slug)) throw new Error('Aspetta che finisca il turno'); unlinkFolder(slug); open.delete(slug); });
 ipcMain.handle('files:list', (_e, slug: string, sub?: string) => listDir(sub ?? projectDir(slug)));
 ipcMain.handle('files:open', (_e, path: string) => shell.openPath(path));
+ipcMain.handle('projects:hasLayout', (_e, slug: string) => hasLayout(projectDir(slug)));
+ipcMain.handle('projects:applyLayout', (_e, slug: string) => applyLayout(projectDir(slug), getProject(slug).name));
+/** "Definitivo": 05-lavorazione → 06-definitivi; returns the new path. */
+ipcMain.handle('files:promote', (_e, slug: string, path: string) => { const p = getProject(slug); const to = promote(p, projectDir(slug), path); saveProject(p); return to; });
+ipcMain.handle('files:trash', async (_e, slug: string, path: string) => {
+  if (!isInside(projectDir(slug), path) || path === projectDir(slug)) throw new Error('Fuori dalla cartella del progetto');
+  await shell.trashItem(path);
+});
+
+/** One watcher on the open project's folder: the file panel refreshes by itself. */
+let watcher: { slug: string; w: FSWatcher; t?: NodeJS.Timeout } | null = null;
+ipcMain.handle('files:watch', (_e, slug: string | null) => {
+  if (watcher?.slug === slug) return;
+  watcher?.w.close(); watcher = null;
+  if (!slug) return;
+  try {
+    const w = watch(projectDir(slug), { recursive: true }, (_ev, name) => {
+      if (!name || String(name).endsWith('.vivid-desk.json') || /(^|\/)\.|\.(tmp|part|crdownload)$/.test(String(name))) return;
+      if (!watcher) return;
+      clearTimeout(watcher.t);
+      watcher.t = setTimeout(() => win?.webContents.send('files:changed', slug), 350);
+    });
+    watcher = { slug, w };
+  } catch { /* folder gone */ }
+});
 
 ipcMain.handle('agent:send', (_e, slug: string, text: string, attachments: string[]) => {
   void send(getProject(slug), text, attachments, emit);
@@ -90,10 +117,11 @@ async function selfTest(prompt: string) {
   await new Promise((r) => win!.webContents.once('did-finish-load', () => r(null)));
   const p = process.env.VDESK_TEST_DIR ? openFolder(process.env.VDESK_TEST_DIR) : createProject('Test automatico');
   open.set(p.slug, p);
+  if (process.env.VDESK_TEST_LAYOUT) applyLayout(projectDir(p.slug), p.name);
   win!.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); location.reload()`);
   await new Promise((r) => setTimeout(r, 1500));
   const t0 = Date.now();
-  await send(p, prompt, (process.env.VDESK_TEST_ATTACH ?? '').split(',').filter(Boolean), (e) => {
+  if (prompt !== '-') await send(p, prompt, (process.env.VDESK_TEST_ATTACH ?? '').split(',').filter(Boolean), (e) => {
     emit(e);
     if (e.type === 'item') console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s] item ${e.item.kind}`, JSON.stringify(e.item).slice(0, 300));
     if (e.type === 'permission') {
@@ -111,15 +139,46 @@ async function selfTest(prompt: string) {
   }
   await new Promise((r) => setTimeout(r, 4000));
   if (process.env.VDESK_SHOT_FILES) { await win!.webContents.executeJavaScript(`[...document.querySelectorAll('.tabs button')][1]?.click(); setTimeout(() => document.querySelector('.fname')?.click(), 300); setTimeout(() => document.querySelectorAll('.fname')[1]?.click(), 900)`); await new Promise((r) => setTimeout(r, 1500)); }
+  if (process.env.VDESK_SHOT_JS) {
+    // Steps separated by ";;", 1.2 s apart (click a tab, a folder, a file…).
+    for (const step of process.env.VDESK_SHOT_JS.split(';;')) { await win!.webContents.executeJavaScript(step).catch((e) => console.log('shot js', e)); await new Promise((r) => setTimeout(r, 1200)); }
+    await new Promise((r) => setTimeout(r, Number(process.env.VDESK_SHOT_WAIT ?? 0)));
+  }
   if (process.env.VDESK_SHOT) writeFileSync(process.env.VDESK_SHOT, (await win!.webContents.capturePage()).toPNG());
   app.quit();
 }
 
 app.setName('VIVID Desk');
 // Local files of the project (file panel previews): vdesk-file:///abs/path
-protocol.registerSchemesAsPrivileged([{ scheme: 'vdesk-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+// vdesk-thumb://local/abs/path?s=360: QuickLook thumbnails (images and videos alike), cached by mtime.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'vdesk-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
+  { scheme: 'vdesk-thumb', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+const thumbs = new Map<string, Buffer>();
 void app.whenReady().then(() => {
-  protocol.handle('vdesk-file', (req) => net.fetch(pathToFileURL(decodeURIComponent(new URL(req.url).pathname)).toString()));
+  protocol.handle('vdesk-file', async (req) => {
+    try { return await net.fetch(pathToFileURL(decodeURIComponent(new URL(req.url).pathname)).toString()); }
+    catch { return new Response(null, { status: 404 }); }
+  });
+  protocol.handle('vdesk-thumb', async (req) => {
+    const u = new URL(req.url);
+    const path = decodeURIComponent(u.pathname);
+    const size = Math.min(Math.max(Number(u.searchParams.get('s')) || 360, 64), 1024);
+    try {
+      const key = `${path}|${statSync(path).mtimeMs}|${size}`;
+      let buf = thumbs.get(key);
+      if (!buf) {
+        const img = await nativeImage.createThumbnailFromPath(path, { width: size, height: size });
+        buf = img.toJPEG(80);
+        if (thumbs.size > 800) thumbs.delete(thumbs.keys().next().value!);
+        thumbs.set(key, buf);
+      }
+      return new Response(new Uint8Array(buf), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'max-age=3600' } });
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+  });
   createWindow();
   if (process.env.VDESK_TEST_PROMPT) void selfTest(process.env.VDESK_TEST_PROMPT);
 });

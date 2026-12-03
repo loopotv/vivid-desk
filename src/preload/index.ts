@@ -15,6 +15,8 @@ const api = {
     reveal: (slug: string) => ipcRenderer.invoke('projects:reveal', slug),
     openFolder: () => ipcRenderer.invoke('projects:openFolder'),
     unlink: (slug: string) => ipcRenderer.invoke('projects:unlink', slug),
+    hasLayout: (slug: string) => ipcRenderer.invoke('projects:hasLayout', slug) as Promise<boolean>,
+    applyLayout: (slug: string) => ipcRenderer.invoke('projects:applyLayout', slug) as Promise<string[]>,
   },
   agent: {
     send: (slug: string, text: string, attachments: string[]) => ipcRenderer.invoke('agent:send', slug, text, attachments),
@@ -31,6 +33,14 @@ const api = {
     reveal: (path: string) => ipcRenderer.invoke('files:reveal', path),
     list: (slug: string, sub?: string) => ipcRenderer.invoke('files:list', slug, sub),
     open: (path: string) => ipcRenderer.invoke('files:open', path),
+    promote: (slug: string, path: string) => ipcRenderer.invoke('files:promote', slug, path) as Promise<string>,
+    trash: (slug: string, path: string) => ipcRenderer.invoke('files:trash', slug, path),
+    watch: (slug: string | null) => ipcRenderer.invoke('files:watch', slug),
+    onChanged: (cb: (slug: string) => void) => {
+      const l = (_e: unknown, slug: string) => cb(slug);
+      ipcRenderer.on('files:changed', l);
+      return () => { ipcRenderer.removeListener('files:changed', l); };
+    },
     pathOf: (f: File) => webUtils.getPathForFile(f),
   },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),

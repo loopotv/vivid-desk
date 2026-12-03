@@ -11,6 +11,7 @@ import { extractMedia, resolveKind } from './media';
 import { isInside, resolveIn } from './local-tools';
 import { runVividTurn, transcript, type ChatPart, type StdioConfig } from './vivid-engine';
 import { nativeImage } from 'electron';
+import { producesResults, saveResult } from './layout';
 
 export type AgentEvent =
   | { type: 'item'; slug: string; item: ChatItem }
@@ -40,6 +41,9 @@ const SHELL = new Set(['Bash', 'run_command']);
 function approvalReason(tool: string, input: Record<string, unknown>, dir: string): string | null | 'deny' {
   const name = bare(tool);
   if (FILE_READ.has(name)) return null;
+  if (name === 'move_file') {
+    return isInside(dir, resolveIn(dir, input.from)) && isInside(dir, resolveIn(dir, input.to)) ? null : 'Sposta file fuori dalla cartella del progetto';
+  }
   if (FILE_WRITE.has(name)) {
     const target = resolveIn(dir, input.file_path ?? input.path ?? input.notebook_path);
     return isInside(dir, target) ? null : 'Scrive fuori dalla cartella del progetto';
@@ -276,8 +280,17 @@ function finishTool(project: Project, push: (i: ChatItem) => void, item: ToolIte
   if (status !== 'done' || !item.name.startsWith('vivid_')) return;
   const found = extractMedia(item.name, out);
   if (!found.length) return;
-  void Promise.all(found.map(resolveKind)).then((media) => {
-    push({ ...next, media: media.filter((x) => x.kind !== 'file' || !!x.path) });
+  void Promise.all(found.map(resolveKind)).then(async (media) => {
+    let shown = media.filter((x) => x.kind !== 'file' || !!x.path);
+    push({ ...next, media: shown });
+    saveProject(project);
+    // New results also land in 05-lavorazione/, so the folder is the full record of the work.
+    if (!producesResults(bare(item.name))) return;
+    const dir = projectDir(project.slug);
+    shown = await Promise.all(shown.map(async (m) => {
+      try { const path = await saveResult(project, dir, { ...m, tool: m.tool ?? bare(item.name) }); return path ? { ...m, path } : m; } catch { return m; }
+    }));
+    push({ ...next, media: shown });
     saveProject(project);
   });
 }

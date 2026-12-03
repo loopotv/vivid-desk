@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<title>Previz</title>
+<style>
+  :root { --bg: #0b0c0c; --ink: #ecebe6; --dim: #8b8a85; --line: #24262599; --acc: #d7ff3c; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.4 ui-sans-serif, -apple-system, 'Helvetica Neue', sans-serif; overflow: hidden; }
+  .app { display: grid; grid-template-columns: 230px 1fr; grid-template-rows: 1fr auto; height: 100%; }
+  aside { grid-row: 1 / 3; border-right: 1px solid var(--line); padding: 14px 10px; overflow: auto; }
+  h1 { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin: 2px 6px 12px; font-weight: 600; }
+  .shot { display: block; width: 100%; text-align: left; background: none; border: 1px solid transparent; color: var(--ink); border-radius: 8px; padding: 8px; cursor: pointer; margin-bottom: 4px; }
+  .shot:hover { background: #ffffff08; }
+  .shot.on { border-color: var(--acc); background: #d7ff3c0d; }
+  .shot b { font-weight: 600; } .shot small { color: var(--dim); display: block; margin-top: 2px; }
+  .shot .n { font-family: ui-monospace, Menlo, monospace; color: var(--acc); margin-right: 6px; }
+  .stage { position: relative; display: grid; place-items: center; overflow: hidden; }
+  canvas { display: block; box-shadow: 0 0 0 1px #ffffff14, 0 20px 60px #0008; }
+  .hud { position: absolute; left: 12px; top: 10px; font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--dim); pointer-events: none; }
+  .hud b { color: var(--ink); font-weight: 500; }
+  .err { position: absolute; inset: auto 12px 12px; color: #ff8a7a; font-family: ui-monospace, Menlo, monospace; font-size: 12px; white-space: pre-wrap; }
+  footer { display: flex; gap: 8px; align-items: center; padding: 10px 12px; border-top: 1px solid var(--line); }
+  button.c, select { background: #ffffff0d; color: var(--ink); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; font: inherit; cursor: pointer; }
+  button.c.on { border-color: var(--acc); color: var(--acc); }
+  input[type=range] { flex: 1; accent-color: var(--acc); }
+  .t { font-family: ui-monospace, Menlo, monospace; color: var(--dim); min-width: 92px; text-align: right; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div class="app">
+  <aside><h1 id="title">Previz</h1><div id="list"></div></aside>
+  <div class="stage" id="stage"><canvas id="cv"></canvas><div class="hud" id="hud"></div><div class="err" id="err"></div></div>
+  <footer>
+    <button class="c" id="play">▶ Play</button>
+    <button class="c" id="all" title="Riproduce tutte le inquadrature di fila">Sequenza</button>
+    <input type="range" id="scrub" min="0" max="1000" value="0" />
+    <span class="t" id="time">0.0 / 0.0 s</span>
+    <select id="aspect"><option>9:16</option><option>4:5</option><option>1:1</option><option>16:9</option></select>
+    <button class="c" id="free" title="Muovi la camera con il mouse">Camera libera</button>
+  </footer>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+const $ = (id) => document.getElementById(id);
+const showErr = (e) => { $('err').textContent = String(e?.message ?? e); };
+window.addEventListener('error', (e) => showErr(e.error ?? e.message));
+
+let mod;
+try { mod = await import(`./shots.js?t=${Date.now()}`); } catch (e) { showErr(`shots.js: ${e.message}`); throw e; }
+const { project = {}, shots = [] } = mod;
+const P = { aspect: '9:16', product: {}, set: {}, ...project };
+document.title = $('title').textContent = P.title ?? 'Previz';
+$('aspect').value = P.aspect;
+
+/* ---------- scene ---------- */
+const canvas = $('cv');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+const backdrop = new THREE.Color(P.set.backdrop ?? '#ece7df');
+scene.background = backdrop;
+
+// Cyclorama: floor that curves into the wall, no visible horizon.
+{
+  const R = 0.8, front = 3, back = -1.2, top = 3, segs = 90;
+  const L1 = front - back, arc = (Math.PI / 2) * R, total = L1 + arc + top;
+  const g = new THREE.PlaneGeometry(8, 1, 1, segs);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const s = (pos.getY(i) + 0.5) * total; let y, z;
+    if (s < L1) { y = 0; z = front - s; }
+    else if (s < L1 + arc) { const a = (s - L1) / R; y = R - R * Math.cos(a); z = back - R * Math.sin(a); }
+    else { y = R + (s - L1 - arc); z = back - R; }
+    pos.setXYZ(i, pos.getX(i), y, z);
+  }
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: backdrop, roughness: 0.95, side: THREE.DoubleSide }));
+  m.receiveShadow = true; scene.add(m);
+}
+const key = new THREE.DirectionalLight('#fff4e6', P.set.key ?? 1.6); key.position.set(-1.2, 1.6, 1.2); key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048); key.shadow.radius = 6; Object.assign(key.shadow.camera, { left: -0.6, right: 0.6, top: 0.6, bottom: -0.6, near: 0.1, far: 5 });
+const fill = new THREE.DirectionalLight('#e6efff', P.set.fill ?? 0.5); fill.position.set(1.4, 0.6, 1);
+const rim = new THREE.DirectionalLight('#ffffff', P.set.rim ?? 1.2); rim.position.set(0.6, 1.2, -1.4);
+scene.add(key, fill, rim, new THREE.HemisphereLight('#ffffff', '#cfc8be', 0.35));
+
+// Product: prodotto.glb if present, otherwise a stand-in shape at the requested height.
+const prod = P.product; const H = prod.height ?? 0.2;
+const mat = new THREE.MeshPhysicalMaterial({ color: prod.color ?? '#d8c3a5', roughness: 0.28, clearcoat: 0.6, clearcoatRoughness: 0.2 });
+function standIn() {
+  if (prod.shape === 'box') { const b = new THREE.Mesh(new RoundedBoxGeometry(H * 0.62, H, H * 0.36, 4, H * 0.03), mat); b.position.y = H / 2; return b; }
+  const pts = prod.shape === 'jar'
+    ? [[0, 0], [0.48, 0], [0.5, 0.04], [0.5, 0.62], [0.46, 0.66], [0.46, 0.72], [0, 0.72]]
+    : [[0, 0], [0.17, 0], [0.18, 0.02], [0.18, 0.56], [0.15, 0.64], [0.07, 0.7], [0.065, 0.78], [0, 0.78]];
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x * H, y * H)), 64), mat));
+  const capH = prod.shape === 'jar' ? 0.28 : 0.22, capR = prod.shape === 'jar' ? 0.5 : 0.075, y0 = prod.shape === 'jar' ? 0.72 : 0.78;
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(capR * H, capR * H, capH * H, 64), new THREE.MeshPhysicalMaterial({ color: '#1b1b1b', roughness: 0.35, metalness: 0.2 }));
+  cap.position.y = (y0 + capH / 2) * H; g.add(cap);
+  return g;
+}
+const product = new THREE.Group(); scene.add(product);
+const shadowAll = (o) => o.traverse((c) => { if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; } });
+const fallback = standIn(); shadowAll(fallback); product.add(fallback);
+if (prod.model) {
+  new GLTFLoader().load(prod.model, (gltf) => {
+    const o = gltf.scene; const box = new THREE.Box3().setFromObject(o); const size = box.getSize(new THREE.Vector3());
+    const s = H / (size.y || 1); o.scale.setScalar(s);
+    const b2 = new THREE.Box3().setFromObject(o); const c = b2.getCenter(new THREE.Vector3());
+    o.position.set(-c.x, -b2.min.y, -c.z);
+    shadowAll(o); product.remove(fallback); product.add(o);
+  }, undefined, () => { /* no model: keep the stand-in */ });
+}
+
+/* ---------- camera paths ---------- */
+const camera = new THREE.PerspectiveCamera(40, 9 / 16, 0.01, 50);
+const controls = new OrbitControls(camera, canvas); controls.enabled = false; controls.target.set(0, H / 2, 0);
+const fovOf = (mm) => THREE.MathUtils.radToDeg(2 * Math.atan(24 / (2 * (mm || 50))));
+const ease = { inOut: (t) => t * t * (3 - 2 * t), linear: (t) => t, out: (t) => 1 - (1 - t) ** 3 };
+const v = (a) => new THREE.Vector3(...a);
+function pose(shot, t) {
+  const k = (ease[shot.ease] ?? ease.inOut)(Math.min(Math.max(t, 0), 1));
+  if (shot.orbit) {
+    const o = shot.orbit; const a = THREE.MathUtils.degToRad(o.fromDeg + (o.toDeg - o.fromDeg) * k); const c = v(o.center ?? [0, H / 2, 0]);
+    return { pos: new THREE.Vector3(c.x + Math.sin(a) * o.radius, o.height ?? c.y, c.z + Math.cos(a) * o.radius), target: c };
+  }
+  const f = shot.from ?? shot.to, to = shot.to ?? shot.from;
+  return { pos: v(f.pos).lerp(v(to.pos), k), target: v(f.target ?? [0, H / 2, 0]).lerp(v(to.target ?? f.target ?? [0, H / 2, 0]), k) };
+}
+
+/* ---------- UI ---------- */
+let cur = 0, time = 0, playing = false, sequence = false, free = false;
+const total = () => shots[cur]?.duration ?? 1;
+$('list').innerHTML = shots.map((s, i) => `<button class="shot" data-i="${i}"><span class="n">${String(i + 1).padStart(2, '0')}</span><b>${s.name ?? 'Inquadratura'}</b><small>${s.duration ?? '?'} s · ${s.lens ?? 50} mm${s.note ? ` · ${s.note}` : ''}</small></button>`).join('') || '<p style="color:var(--dim)">Nessuna inquadratura in shots.js</p>';
+$('list').onclick = (e) => { const b = e.target.closest('.shot'); if (b) select(+b.dataset.i); };
+function select(i) { cur = Math.max(0, Math.min(shots.length - 1, i)); time = 0; document.querySelectorAll('.shot').forEach((b, j) => b.classList.toggle('on', j === cur)); setFree(false); }
+function setFree(on) { free = on; controls.enabled = on; $('free').classList.toggle('on', on); if (on) { playing = false; syncPlay(); } }
+function syncPlay() { $('play').textContent = playing ? '❚❚ Pausa' : '▶ Play'; $('all').classList.toggle('on', sequence); }
+$('play').onclick = () => { if (time >= total()) time = 0; playing = !playing; sequence = false; setFree(false); syncPlay(); };
+$('all').onclick = () => { select(0); sequence = true; playing = true; syncPlay(); };
+$('free').onclick = () => setFree(!free);
+$('scrub').oninput = (e) => { time = (e.target.value / 1000) * total(); playing = false; setFree(false); syncPlay(); };
+$('aspect').onchange = () => resize();
+addEventListener('keydown', (e) => {
+  if (e.key === ' ') { e.preventDefault(); $('play').click(); }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowRight') select(cur + 1);
+  if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') select(cur - 1);
+});
+
+function resize() {
+  const [w, h] = $('aspect').value.split(':').map(Number);
+  const box = $('stage').getBoundingClientRect(); const pad = 28;
+  const s = Math.min((box.width - pad * 2) / w, (box.height - pad * 2) / h);
+  renderer.setSize(Math.floor(w * s), Math.floor(h * s));
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe($('stage'));
+
+let last = performance.now();
+renderer.setAnimationLoop((now) => {
+  const dt = Math.min((now - last) / 1000, 0.1); last = now;
+  const shot = shots[cur];
+  if (playing && shot) {
+    time += dt;
+    if (time >= total()) {
+      if (sequence && cur < shots.length - 1) { cur++; time = 0; document.querySelectorAll('.shot').forEach((b, j) => b.classList.toggle('on', j === cur)); }
+      else { time = total(); playing = false; sequence = false; syncPlay(); }
+    }
+  }
+  if (shot && !free) {
+    const p = pose(shot, time / total());
+    camera.position.copy(p.pos); camera.lookAt(p.target); controls.target.copy(p.target);
+    camera.fov = fovOf(shot.lens); camera.updateProjectionMatrix();
+  }
+  if (free) controls.update();
+  $('scrub').value = String(Math.round((time / total()) * 1000));
+  $('time').textContent = `${time.toFixed(1)} / ${total().toFixed(1)} s`;
+  $('hud').innerHTML = shot ? `<b>${String(cur + 1).padStart(2, '0')} ${shot.name ?? ''}</b> · ${shot.lens ?? 50} mm · ${$('aspect').value}${free ? ' · camera libera' : ''}` : '';
+  renderer.render(scene, camera);
+});
+select(0); resize();
+</script>
+</body>
+</html>
