@@ -44,7 +44,7 @@ Developer notes (Italian): [docs/SVILUPPO.md](docs/SVILUPPO.md).
 
 ## Download
 
-Builds for Apple silicon Macs are on the [Releases](https://github.com/loopotv/vivid-desk/releases) page. Early builds are not signed yet: the first time, right-click the app and choose **Open**.
+Builds for Apple silicon Macs are on the [Releases](https://github.com/loopotv/vivid-desk/releases) page. Early builds are not signed yet: the first time macOS blocks the app. Open System Settings → Privacy & Security and click **Open Anyway**.
 
 ## Status
 
