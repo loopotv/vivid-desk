@@ -36,3 +36,23 @@ VDESK_TEST_PROMPT="Quanti crediti ho?" VDESK_TEST_PROMPT2="E quante immagini ho?
 VDESK_TEST_ATTACH=/percorso/foto.png npm start
 ```
 Crea un progetto, esegue i turni, stampa eventi e consumo, rifiuta ogni richiesta di spesa, fa uno screenshot ed esce.
+
+## Cartelle e modelli VIVID (03/12/2026)
+
+- **Apri cartella…** collega una cartella qualsiasi (come in VSCode). I metadati vanno in `<cartella>/.vivid-desk.json` e l'elenco delle cartelle collegate in `settings.json → linked`. Il pannello **File** mostra l'albero della cartella, con anteprima dei media e `+` per allegare.
+- **Permessi** (uguali nei due motori):
+  - leggere e cercare: libero;
+  - scrivere dentro la cartella: libero; scrivere fuori: chiede;
+  - ogni comando da terminale: chiede;
+  - tool VIVID che spendono crediti: chiedono (si può spegnere nelle impostazioni).
+- **Due motori**, scelti dal menu del modello:
+  - **Claude**: Agent SDK, con abbonamento o key Anthropic. Tool: Read/Glob/Grep/Write/Edit/Bash più vivid-mcp.
+  - **VIVID** (`vivid:<slug>`, cioè Grok, GPT-5.6, Gemini, Kimi, Claude via VIVID): pagato in crediti. Il ciclo agente gira nell'app (`src/main/vivid-engine.ts`) su `POST /api/ai/chat` con `tools`. Il client MCP è verso vivid-mcp; i tool locali sono in `src/main/local-tools.ts`.
+    - I due editor della timeline (~49k caratteri di schema ciascuno) partono con uno schema ridotto e il modello chiede `vivid_tool_schema` prima di usarli. Così ogni passaggio pesa circa 48k caratteri di tool invece di 143k.
+- **Cambio di motore a metà chat**: il nuovo modello riceve un riassunto della chat visibile, non la cronologia interna.
+- **Variabili per i test**:
+  - `VDESK_API_URL`: Worker alternativo, es. `wrangler dev --remote`;
+  - `VDESK_MODEL`: modello da usare;
+  - `VDESK_TEST_DIR`: apre la cartella;
+  - `VDESK_TEST_ALLOW`: motivi di permesso da approvare, es. `Comando da terminale`;
+  - `VDESK_SHOT_FILES=1`: screenshot con il pannello File aperto.

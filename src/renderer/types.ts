@@ -6,20 +6,22 @@ export type ChatItem =
   | { kind: 'text'; id: string; text: string }
   | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error' | 'denied'; output?: string; media?: Media[] }
   | { kind: 'error'; id: string; text: string }
-  | { kind: 'turn'; id: string; costUsd: number; durationMs: number };
-export interface Project { slug: string; name: string; createdAt: number; updatedAt: number; sessionId?: string; items: ChatItem[]; costUsd: number; busy?: boolean }
-export interface ProjectSummary { slug: string; name: string; updatedAt: number }
+  | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string };
+export interface Project { slug: string; name: string; createdAt: number; updatedAt: number; sessionId?: string; items: ChatItem[]; costUsd: number; credits?: number; dir?: string; busy?: boolean }
+export interface ProjectSummary { slug: string; name: string; updatedAt: number; dir?: string }
+export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
+export interface DirEntry { name: string; path: string; isDir: boolean; size: number }
 export interface Settings {
   apiUrl: string; projectsDir: string; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh'; confirmSpend: boolean;
   hasVividKey: boolean; hasAnthropicKey: boolean; vividKeySource: 'settings' | 'env' | 'none';
-  models: { id: string; label: string }[];
+  models: ModelOption[];
 }
 export interface Account { name?: string; email?: string; plan?: string; credits?: number; error?: string }
 export type AgentEvent =
   | { type: 'item'; slug: string; item: ChatItem }
   | { type: 'delta'; slug: string; id: string; text: string }
   | { type: 'busy'; slug: string; busy: boolean }
-  | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown }
-  | { type: 'cost'; slug: string; costUsd: number };
+  | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown; reason: string }
+  | { type: 'cost'; slug: string; costUsd: number; credits: number };
 
 declare global { interface Window { desk: DeskApi } }

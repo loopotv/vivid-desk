@@ -13,6 +13,8 @@ const api = {
     rename: (slug: string, name: string) => ipcRenderer.invoke('projects:rename', slug, name),
     newSession: (slug: string) => ipcRenderer.invoke('projects:newSession', slug),
     reveal: (slug: string) => ipcRenderer.invoke('projects:reveal', slug),
+    openFolder: () => ipcRenderer.invoke('projects:openFolder'),
+    unlink: (slug: string) => ipcRenderer.invoke('projects:unlink', slug),
   },
   agent: {
     send: (slug: string, text: string, attachments: string[]) => ipcRenderer.invoke('agent:send', slug, text, attachments),
@@ -27,6 +29,8 @@ const api = {
   files: {
     pick: () => ipcRenderer.invoke('files:pick'),
     reveal: (path: string) => ipcRenderer.invoke('files:reveal', path),
+    list: (slug: string, sub?: string) => ipcRenderer.invoke('files:list', slug, sub),
+    open: (path: string) => ipcRenderer.invoke('files:open', path),
     pathOf: (f: File) => webUtils.getPathForFile(f),
   },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),

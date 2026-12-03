@@ -23,18 +23,26 @@ function loadSkill(): string {
 
 let cachedSkill: string | null = null;
 
-/** Static part first (cacheable), project-specific part last. */
-export function systemPrompt(): string {
+/**
+ * Static (cacheable) system prompt; the project and its folder arrive in the first message.
+ * claude = Agent SDK tools (mcp__vivid__*, Read/Write/Edit/Glob/Grep/Bash);
+ * vivid  = the app's own loop on /api/ai/chat (vivid_*, read_file/…/run_command).
+ */
+export function systemPrompt(engine: 'claude' | 'vivid' = 'claude'): string {
   cachedSkill ??= loadSkill();
-  return `You are VIVID Desk, a desktop studio where the user (the founder of VIVID) makes e-commerce content with VIVID: product photos, videos, voice, music, edits on the timeline, renders. Your only way to act is the VIVID MCP server (tools named mcp__vivid__vivid_*), plus Read to look at local files the user drops in.
+  const t = engine === 'claude'
+    ? { vivid: 'the VIVID MCP server (tools named mcp__vivid__vivid_*)', read: 'Read', files: 'Read, Glob, Grep, Write and Edit', shell: 'Bash' }
+    : { vivid: 'the VIVID tools (vivid_*)', read: 'read_file', files: 'read_file, list_files, search_files, write_file and edit_file', shell: 'run_command' };
+  return `You are VIVID Desk, a desktop studio where the user (the founder of VIVID) makes e-commerce content with VIVID: product photos, videos, voice, music, edits on the timeline, renders. You act through ${t.vivid} and through the project folder on the user's Mac, like a coding agent in an editor.
 
 How this app works:
+- Every project is a folder. Use ${t.files} on its files (paths relative to the folder are fine). ${t.shell} runs shell commands in the folder (ffmpeg, ffprobe, sips, scripts); the user approves each command, so prefer the file tools when they are enough.
 - The app shows every image, video and audio link a tool returns as a preview next to the chat, so do not paste long URLs back: name the result ("ecco le 3 varianti") and say what to do next.
-- Files the user attaches arrive as absolute local paths. To give one to VIVID, call vivid_upload_file with that path. To look at an image yourself first, use Read on the path.
-- When a tool has an outputDir / outputPath parameter, use the project folder below so the files stay with the project.
+- Files the user attaches arrive as absolute local paths. To give one to VIVID, call vivid_upload_file with that path. To look at an image yourself first, use ${t.read} on the path.
+- When a tool has an outputDir / outputPath parameter, use the project folder so the files stay with the project.
 - Every generation costs credits. Before a batch or an expensive video, state the cost from vivid_list_models in one line. The app may ask the user to approve spending calls: if a call is denied, do not retry it, ask what to change.
 - Answer in the user's language (usually Italian). Be brief: a few lines, no headings, no lists unless they help.
-- Generation is asynchronous: start the job, then poll vivid_job_status (or the matching *_status tool) until it is done, instead of asking the user to wait.
+- Generation is asynchronous: start the job, then poll vivid_job_status (or the matching *_status tool) until it is done, instead of asking the user to wait.${engine === 'vivid' ? '\n- Some tools with very large parameters show a short schema: call vivid_tool_schema with their name before the first call, then pass the arguments it describes.' : ''}
 
 <vivid_skill>
 ${cachedSkill}
@@ -45,5 +53,5 @@ The first message of each conversation names the current project and its folder.
 
 /** Per-project context, sent with the first message of a session so the system prompt stays byte-identical (cache). */
 export function projectContext(projectName: string, projectDir: string): string {
-  return `<project name=${JSON.stringify(projectName)} folder=${JSON.stringify(projectDir)}>Use this folder as outputDir for downloads.</project>`;
+  return `<project name=${JSON.stringify(projectName)} folder=${JSON.stringify(projectDir)}>This folder is the workspace: read and write files here, and use it as outputDir for downloads.</project>`;
 }

@@ -5,16 +5,19 @@ import { randomUUID } from 'node:crypto';
 import { query, type CanUseTool, type McpServerConfig, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ChatItem, Project } from './projects';
 import { projectDir, saveProject } from './projects';
-import { getAnthropicKey, getSettings, getVividKey } from './settings';
+import { engineOf, getAnthropicKey, getSettings, getVividKey, VIVID_PREFIX } from './settings';
 import { projectContext, systemPrompt } from './prompt';
 import { extractMedia, resolveKind } from './media';
+import { isInside, resolveIn } from './local-tools';
+import { runVividTurn, transcript, type ChatPart, type StdioConfig } from './vivid-engine';
+import { nativeImage } from 'electron';
 
 export type AgentEvent =
   | { type: 'item'; slug: string; item: ChatItem }
   | { type: 'delta'; slug: string; id: string; text: string }
   | { type: 'busy'; slug: string; busy: boolean }
-  | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown }
-  | { type: 'cost'; slug: string; costUsd: number };
+  | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown; reason: string }
+  | { type: 'cost'; slug: string; costUsd: number; credits: number };
 
 /** vivid tools that never spend credits: they run without asking. */
 const FREE = new Set([
@@ -25,9 +28,29 @@ const FREE = new Set([
   'vivid_render_project', 'vivid_render_status', 'vivid_music_status', 'vivid_product_sheet', 'vivid_record_ui', 'vivid_buy_credits',
 ]);
 const bare = (tool: string) => tool.replace(/^mcp__vivid__/, '');
+const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'read_file', 'list_files', 'search_files', 'vivid_tool_schema']);
+const FILE_WRITE = new Set(['Write', 'Edit', 'NotebookEdit', 'write_file', 'edit_file']);
+const SHELL = new Set(['Bash', 'run_command']);
+
+/**
+ * Same rules for both engines. null = run it; otherwise the reason shown on the approval card.
+ * Reading anywhere is free; writing inside the project folder is free, outside it asks;
+ * every shell command asks; VIVID tools ask when they spend credits (setting).
+ */
+function approvalReason(tool: string, input: Record<string, unknown>, dir: string): string | null | 'deny' {
+  const name = bare(tool);
+  if (FILE_READ.has(name)) return null;
+  if (FILE_WRITE.has(name)) {
+    const target = resolveIn(dir, input.file_path ?? input.path ?? input.notebook_path);
+    return isInside(dir, target) ? null : 'Scrive fuori dalla cartella del progetto';
+  }
+  if (SHELL.has(name)) return 'Comando da terminale';
+  if (name.startsWith('vivid_')) return !getSettings().confirmSpend || FREE.has(name) ? null : 'Spende crediti';
+  return 'deny';
+}
 
 /** The local vivid-mcp checkout (personal prototype); VDESK_MCP_PATH overrides it, npx is the last resort. */
-function vividServer(): McpServerConfig {
+function vividStdio(): StdioConfig {
   const key = getVividKey();
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
@@ -38,9 +61,24 @@ function vividServer(): McpServerConfig {
   const local = process.env.VDESK_MCP_PATH ?? join(homedir(), 'projects', 'vivid-mcp', 'dist', 'index.js');
   if (existsSync(local)) {
     // Electron's own binary runs as plain Node: no dependency on the user's PATH when launched from the Dock.
-    return { type: 'stdio', command: process.execPath, args: [local], env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 10 * 60_000 };
+    return { command: process.execPath, args: [local], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } };
   }
-  return { type: 'stdio', command: 'npx', args: ['-y', 'vivid-mcp'], env, timeout: 10 * 60_000 };
+  return { command: 'npx', args: ['-y', 'vivid-mcp'], env };
+}
+const vividServer = (): McpServerConfig => ({ type: 'stdio', ...vividStdio(), timeout: 10 * 60_000 });
+
+/** Attached images, downscaled, for the VIVID engine (the Claude engine reads them with Read). */
+function imageParts(paths: string[]): ChatPart[] {
+  const out: ChatPart[] = [];
+  for (const p of paths) {
+    if (!/\.(png|jpe?g|webp|gif)$/i.test(p)) continue;
+    const img = nativeImage.createFromPath(p);
+    if (img.isEmpty()) continue;
+    const { width, height } = img.getSize();
+    const small = width > 1280 || height > 1280 ? img.resize(width >= height ? { width: 1280 } : { height: 1280 }) : img;
+    out.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${small.toJPEG(82).toString('base64')}` } });
+  }
+  return out.slice(0, 6);
 }
 
 function toolResultText(content: unknown): string {
@@ -86,24 +124,43 @@ export async function send(project: Project, text: string, attachments: string[]
     return;
   }
 
+  const engine = engineOf(settings.model);
+  // A context belongs to one engine: switching family starts a fresh one, primed with the visible chat.
+  let recap = '';
+  if (project.engine && project.engine !== engine && (project.sessionId || project.llmHistory?.length)) {
+    recap = transcript(project.items.slice(0, -1));
+    project.sessionId = undefined; project.llmHistory = undefined;
+  }
+  project.engine = engine;
+  const fresh = engine === 'claude' ? !project.sessionId : !project.llmHistory?.length;
   const prompt = [
-    project.sessionId ? '' : projectContext(project.name, dir),
+    fresh ? projectContext(project.name, dir) : '',
+    recap ? `<conversazione_precedente note="con un altro modello; continua da qui">\n${recap}\n</conversazione_precedente>` : '',
     text,
     attachments.length ? `<allegati>\n${attachments.map((p) => `- ${p}`).join('\n')}\n</allegati>` : '',
   ].filter(Boolean).join('\n\n');
 
-  const canUseTool: CanUseTool = async (toolName, input) => {
-    if (toolName === 'Read') return { behavior: 'allow', updatedInput: input };
-    if (!toolName.startsWith('mcp__vivid__')) return { behavior: 'deny', message: 'In VIVID Desk sono disponibili solo i tool VIVID.' };
-    if (!getSettings().confirmSpend || FREE.has(bare(toolName))) return { behavior: 'allow', updatedInput: input };
+  const ask = async (tool: string, input: unknown, reason: string): Promise<boolean> => {
     const requestId = randomUUID();
     const answered = new Promise<boolean>((resolve) => {
       run.pending.set(requestId, resolve);
       run.abort.signal.addEventListener('abort', () => resolve(false), { once: true });
     });
-    emit({ type: 'permission', slug, requestId, tool: bare(toolName), input });
-    const ok = await answered;
-    return ok ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: "L'utente non ha approvato questa chiamata. Non riprovarla: chiedi cosa cambiare." };
+    emit({ type: 'permission', slug, requestId, tool: bare(tool), input, reason });
+    return answered;
+  };
+  const startedAt = Date.now();
+
+  if (engine === 'vivid') {
+    await runVivid(project, prompt, attachments, { run, push, emit, ask, dir, startedAt });
+    return;
+  }
+
+  const canUseTool: CanUseTool = async (toolName, input) => {
+    const reason = approvalReason(toolName, input, dir);
+    if (reason === 'deny') return { behavior: 'deny', message: 'In VIVID Desk ci sono solo i tool VIVID, i file della cartella e il terminale.' };
+    if (reason === null || (await ask(toolName, input, reason))) return { behavior: 'allow', updatedInput: input };
+    return { behavior: 'deny', message: "L'utente non ha approvato questa chiamata. Non riprovarla: chiedi cosa cambiare." };
   };
 
   const anthropicKey = getAnthropicKey();
@@ -117,8 +174,8 @@ export async function send(project: Project, text: string, attachments: string[]
         model: settings.model,
         effort: settings.effort,
         cwd: dir,
-        systemPrompt: systemPrompt(),
-        tools: ['Read'],
+        systemPrompt: systemPrompt('claude'),
+        tools: ['Read', 'Glob', 'Grep', 'Write', 'Edit', 'Bash'],
         mcpServers: { vivid: vividServer() },
         // Only vivid: no ~/.claude settings, no .mcp.json, no claude.ai connectors (they were ~60k tokens a turn).
         settingSources: [],
@@ -180,18 +237,7 @@ export async function send(project: Project, text: string, attachments: string[]
           if (!item) continue;
           const out = toolResultText(b.content);
           const denied = !!b.is_error && /non ha approvato/.test(out);
-          const next: Extract<ChatItem, { kind: 'tool' }> = { ...item, status: denied ? 'denied' : b.is_error ? 'error' : 'done', output: out.slice(0, 20_000) };
-          push(next);
-          if (!b.is_error && item.name.startsWith('vivid_')) {
-            const found = extractMedia(item.name, out);
-            if (found.length) {
-              void Promise.all(found.map(resolveKind)).then((media) => {
-                const withMedia = { ...next, media: media.filter((x) => x.kind !== 'file' || !!x.path) };
-                push(withMedia);
-                saveProject(project);
-              });
-            }
-          }
+          finishTool(project, push, item, denied ? 'denied' : b.is_error ? 'error' : 'done', out);
         }
         continue;
       }
@@ -203,8 +249,8 @@ export async function send(project: Project, text: string, attachments: string[]
         }
         if (process.env.VDESK_TEST_PROMPT) console.log('usage', JSON.stringify({ usage: m.usage, modelUsage: (m as { modelUsage?: unknown }).modelUsage }));
         project.costUsd += m.total_cost_usd ?? 0;
-        push({ kind: 'turn', id: randomUUID(), costUsd: m.total_cost_usd ?? 0, durationMs: m.duration_ms ?? 0 });
-        emit({ type: 'cost', slug, costUsd: project.costUsd });
+        push({ kind: 'turn', id: randomUUID(), costUsd: m.total_cost_usd ?? 0, durationMs: m.duration_ms ?? 0, model: settings.model });
+        emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits ?? 0 });
       }
     }
   } catch (err) {
@@ -218,5 +264,68 @@ export async function send(project: Project, text: string, attachments: string[]
     running.delete(slug);
     saveProject(project);
     emit({ type: 'busy', slug, busy: false });
+  }
+}
+
+type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
+
+/** Final state of a tool row, plus the media previews its result links to. */
+function finishTool(project: Project, push: (i: ChatItem) => void, item: ToolItem, status: ToolItem['status'], out: string) {
+  const next: ToolItem = { ...item, status, output: out.slice(0, 20_000) };
+  push(next);
+  if (status !== 'done' || !item.name.startsWith('vivid_')) return;
+  const found = extractMedia(item.name, out);
+  if (!found.length) return;
+  void Promise.all(found.map(resolveKind)).then((media) => {
+    push({ ...next, media: media.filter((x) => x.kind !== 'file' || !!x.path) });
+    saveProject(project);
+  });
+}
+
+interface TurnCtx {
+  run: Running; push: (i: ChatItem) => void; emit: (e: AgentEvent) => void;
+  ask: (tool: string, input: unknown, reason: string) => Promise<boolean>;
+  dir: string; startedAt: number;
+}
+
+/** One turn on a VIVID model (credits), with the app's own tool loop. */
+async function runVivid(project: Project, prompt: string, attachments: string[], c: TurnCtx) {
+  const slug = project.slug;
+  const settings = getSettings();
+  const model = settings.model.slice(VIVID_PREFIX.length);
+  const images = imageParts(attachments);
+  const tools = new Map<string, ToolItem>();
+  let credits = 0; let usedModel = model;
+  try {
+    project.llmHistory = await runVividTurn({
+      apiUrl: settings.apiUrl, apiKey: getVividKey()!, model, effort: settings.effort,
+      dir: c.dir, system: systemPrompt('vivid'), mcpConfig: vividStdio(),
+      history: project.llmHistory ?? [],
+      userContent: images.length ? [{ type: 'text', text: prompt }, ...images] : prompt,
+      signal: c.run.abort.signal,
+      approval: (tool, input) => { const r = approvalReason(tool, input, c.dir); return r === 'deny' ? 'Tool fuori dall\'elenco' : r; },
+      ask: c.ask,
+      onText: (text) => c.push({ kind: 'text', id: randomUUID(), text }),
+      onToolStart: (id, name, input) => { const it: ToolItem = { kind: 'tool', id, name, input, status: 'running' }; tools.set(id, it); c.push(it); },
+      onToolEnd: (id, _name, status, out) => { const it = tools.get(id); if (it) finishTool(project, c.push, it, status, out); },
+      onStep: (cr, m) => {
+        credits += cr; usedModel = m;
+        project.credits = (project.credits ?? 0) + cr;
+        c.emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits });
+        saveProject(project);
+      },
+    });
+    c.push({ kind: 'turn', id: randomUUID(), costUsd: 0, credits: Math.round(credits * 100) / 100, durationMs: Date.now() - c.startedAt, model: `${VIVID_PREFIX}${usedModel}` });
+  } catch (err) {
+    if (c.run.abort.signal.aborted) c.push({ kind: 'error', id: randomUUID(), text: 'Interrotto.' });
+    else c.push({ kind: 'error', id: randomUUID(), text: err instanceof Error ? err.message : String(err) });
+  } finally {
+    for (const t of tools.values()) {
+      const cur = project.items.find((x) => x.id === t.id);
+      if (cur && cur.kind === 'tool' && cur.status === 'running') c.push({ ...cur, status: 'error', output: 'Interrotto prima del risultato.' });
+    }
+    running.delete(slug);
+    saveProject(project);
+    c.emit({ type: 'busy', slug, busy: false });
   }
 }

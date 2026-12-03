@@ -18,15 +18,43 @@ export interface Settings {
 interface Stored {
   vividKeyEnc?: string; anthropicKeyEnc?: string; apiUrl?: string; projectsDir?: string;
   model?: string; effort?: Effort; confirmSpend?: boolean;
+  /** Projects that live in a folder the user opened (slug → absolute path), outside projectsDir. */
+  linked?: Record<string, string>;
 }
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
-export const MODELS = [
-  { id: 'claude-opus-5-5', label: 'Opus 5.5' },
-  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
-  { id: 'claude-fable-5-2', label: 'Fable 5.2' },
-  { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
+export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
+/** Claude through the Agent SDK (Claude Code login or Anthropic key). */
+export const CLAUDE_MODELS: ModelOption[] = [
+  { id: 'claude-opus-5-5', label: 'Opus 5.5', engine: 'claude' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', engine: 'claude' },
+  { id: 'claude-fable-5-2', label: 'Fable 5.2', engine: 'claude' },
+  { id: 'claude-haiku-5-5', label: 'Haiku 5.5', engine: 'claude' },
 ];
+/** Models served by VIVID's /api/ai/chat, billed in credits: ids are `vivid:<slug>`. */
+export const VIVID_PREFIX = 'vivid:';
+export const engineOf = (model: string): 'claude' | 'vivid' => (model.startsWith(VIVID_PREFIX) ? 'vivid' : 'claude');
+
+let vividModels: { at: number; list: ModelOption[] } | null = null;
+export async function listModels(): Promise<ModelOption[]> {
+  if (!vividModels || Date.now() - vividModels.at > 10 * 60_000) {
+    const key = getVividKey();
+    let list: ModelOption[] = [];
+    if (key) {
+      try {
+        const r = await fetch(`${getSettings().apiUrl}/api/ai/chat/models`, { headers: { 'X-API-Key': key }, signal: AbortSignal.timeout(10_000) });
+        const j = (await r.json()) as { data?: Array<{ slug: string; name: string; creditsPerMTokens?: { input: number; output: number } }> };
+        list = (j.data ?? []).map((m) => ({
+          id: `${VIVID_PREFIX}${m.slug}`, label: m.name, engine: 'vivid' as const,
+          note: m.creditsPerMTokens ? `${m.creditsPerMTokens.input}/${m.creditsPerMTokens.output} cr per M token` : undefined,
+        }));
+      } catch { /* offline: only Claude */ }
+    }
+    vividModels = { at: Date.now(), list };
+    if (!list.length) vividModels.at = 0;
+  }
+  return [...CLAUDE_MODELS, ...vividModels.list];
+}
 
 const file = () => join(app.getPath('userData'), 'settings.json');
 function readStored(): Stored { try { return JSON.parse(readFileSync(file(), 'utf8')) as Stored; } catch { return {}; } }
@@ -44,9 +72,9 @@ export function getSettings(): Settings {
   if (!existsSync(projectsDir)) mkdirSync(projectsDir, { recursive: true });
   const vividKeySource = s.vividKeyEnc ? 'settings' : process.env.VIVID_API_KEY ? 'env' : 'none';
   return {
-    apiUrl: s.apiUrl ?? 'https://vivid-api.vividoai.workers.dev',
+    apiUrl: process.env.VDESK_API_URL ?? s.apiUrl ?? 'https://vivid-api.vividoai.workers.dev',
     projectsDir,
-    model: s.model ?? DEFAULT_MODEL,
+    model: process.env.VDESK_MODEL ?? s.model ?? DEFAULT_MODEL,
     effort: s.effort ?? 'high',
     confirmSpend: s.confirmSpend ?? true,
     hasVividKey: vividKeySource !== 'none',
@@ -57,6 +85,14 @@ export function getSettings(): Settings {
 
 export const getVividKey = () => dec(readStored().vividKeyEnc) ?? process.env.VIVID_API_KEY;
 export const getAnthropicKey = () => dec(readStored().anthropicKeyEnc);
+
+export const getLinked = (): Record<string, string> => readStored().linked ?? {};
+export function setLinked(slug: string, dir: string | null) {
+  const s = readStored();
+  s.linked = { ...(s.linked ?? {}) };
+  if (dir) s.linked[slug] = dir; else delete s.linked[slug];
+  writeStored(s);
+}
 
 export interface SettingsPatch {
   vividKey?: string; anthropicKey?: string; apiUrl?: string; projectsDir?: string;

@@ -154,3 +154,23 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .08); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* folders, model picker, file panel */
+.new-row { display: flex; flex-direction: column; gap: 6px; }
+.pfolder { color: var(--rose); font-size: 10px; }
+.tool-hint { color: var(--faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
+.model-pick { background: var(--elev2); border: 1px solid var(--line-strong); border-radius: 8px; padding: 5px 8px; font: 500 12px var(--headline); outline: none; max-width: 190px; }
+.model-pick:focus { border-color: var(--rose); }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -4px -4px 0; }
+.tabs button { padding: 8px 10px 10px; font: 600 10.5px/1 var(--headline); letter-spacing: .24em; text-transform: uppercase; color: var(--faint); border-bottom: 1px solid transparent; margin-bottom: -1px; transition: color .2s, border-color .2s; }
+.tabs button:hover { color: var(--fg); }
+.tabs button.on { color: var(--fg); border-bottom-color: var(--rose); }
+.files { display: flex; flex-direction: column; margin: 0 -8px; }
+.files-bar { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px; }
+.fnode { display: flex; align-items: center; border-radius: 6px; }
+.fnode:hover { background: rgba(255, 255, 255, .04); }
+.fname { flex: 1; min-width: 0; text-align: left; padding: 4px 6px; font: 400 12.5px/1.4 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ficon { display: inline-block; width: 16px; color: var(--faint); }
+.fadd { opacity: 0; width: 22px; height: 22px; border-radius: 6px; color: var(--rose); }
+.fnode:hover .fadd { opacity: 1; }
+.fadd:hover { background: rgba(230, 181, 150, .12); }

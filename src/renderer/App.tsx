@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Account, AgentEvent, ChatItem, Media, Project, ProjectSummary, Settings } from './types';
+import type { Account, AgentEvent, ChatItem, DirEntry, Media, ModelOption, Project, ProjectSummary, Settings } from './types';
 
 const desk = window.desk;
 
@@ -10,7 +10,25 @@ const TOOL_LABEL: Record<string, string> = {
   vivid_upscale_image: 'Upscale immagine', vivid_upscale_video: 'Upscale video', vivid_transcribe: 'Trascrizione',
   vivid_edit_timeline: 'Modifica timeline', vivid_create_editor_project: 'Nuovo montaggio', vivid_render_project: 'Render',
   vivid_render_status: 'Stato render', vivid_analyze_product: 'Analisi prodotto', vivid_compare_product: 'Confronto prodotto',
-  vivid_share_asset: 'Condividi', vivid_search_sounds: 'Cerca suoni', vivid_analyze_audio: 'Analisi audio', Read: 'Legge file',
+  vivid_share_asset: 'Condividi', vivid_search_sounds: 'Cerca suoni', vivid_analyze_audio: 'Analisi audio', vivid_chat: 'Chiede a un altro modello',
+  vivid_tool_schema: 'Legge lo schema di un tool',
+  Read: 'Legge file', read_file: 'Legge file', Glob: 'Cerca file', list_files: 'Elenca file', Grep: 'Cerca nel testo', search_files: 'Cerca nel testo',
+  Write: 'Scrive file', write_file: 'Scrive file', Edit: 'Modifica file', edit_file: 'Modifica file', Bash: 'Terminale', run_command: 'Terminale',
+};
+/** The one line that says what a tool call is about (file name, command…). */
+function toolHint(name: string, input: unknown): string {
+  const i = (input ?? {}) as Record<string, unknown>;
+  const p = i.file_path ?? i.path ?? i.pattern;
+  if (['Read', 'read_file', 'Write', 'write_file', 'Edit', 'edit_file'].includes(name) && typeof p === 'string') return p.split('/').pop() ?? '';
+  if (['Glob', 'Grep', 'list_files', 'search_files'].includes(name) && typeof i.pattern === 'string') return i.pattern;
+  if ((name === 'Bash' || name === 'run_command') && typeof i.command === 'string') return i.command.length > 70 ? `${i.command.slice(0, 67)}…` : i.command;
+  return '';
+}
+const IMG = /\.(png|jpe?g|webp|gif|avif)$/i; const VID = /\.(mp4|mov|webm|m4v)$/i; const AUD = /\.(mp3|wav|m4a|aac|ogg)$/i;
+const fileUrl = (path: string) => `vdesk-file://local${path.split('/').map(encodeURIComponent).join('/')}`;
+const localMedia = (path: string): Media | null => {
+  const kind = IMG.test(path) ? 'image' : VID.test(path) ? 'video' : AUD.test(path) ? 'audio' : null;
+  return kind ? { url: fileUrl(path), kind, path } : null;
 };
 const label = (n: string) => TOOL_LABEL[n] ?? n.replace(/^vivid_/, '').replace(/_/g, ' ');
 
@@ -74,7 +92,7 @@ function Lightbox({ m, onClose, onUse }: { m: Media; onClose: () => void; onUse:
           <span className="spacer" />
           <button className="ghost" onClick={() => onUse(m)}>Usa nel messaggio</button>
           {m.path && <button className="ghost" onClick={() => desk.files.reveal(m.path!)}>Mostra nel Finder</button>}
-          <button className="ghost" onClick={() => desk.openUrl(m.url)}>Apri</button>
+          <button className="ghost" onClick={() => (m.url.startsWith('vdesk-file:') && m.path ? desk.files.open(m.path) : desk.openUrl(m.url))}>Apri</button>
           <button className="ghost" onClick={onClose}>Chiudi</button>
         </div>
       </div>
@@ -90,6 +108,7 @@ function ToolRow({ item, onOpen }: { item: Extract<ChatItem, { kind: 'tool' }>; 
       <button className="tool-head" onClick={() => setOpen(!open)}>
         <span className="tool-dot" />
         <span className="tool-name">{label(item.name)}</span>
+        {toolHint(item.name, item.input) && <span className="tool-hint mono">{toolHint(item.name, item.input)}</span>}
         <span className="tool-status">{item.status === 'running' ? 'in corso' : item.status === 'done' ? '' : item.status === 'denied' ? 'non approvato' : 'errore'}</span>
         <span className="tool-caret">{open ? '−' : '+'}</span>
       </button>
@@ -124,8 +143,60 @@ function Item({ item, onOpen }: { item: ChatItem; onOpen: (m: Media) => void }) 
     case 'error':
       return <div className="msg-error">{item.text}</div>;
     case 'turn':
-      return <div className="turn-sep"><span>${item.costUsd.toFixed(3)} · {(item.durationMs / 1000).toFixed(0)} s</span></div>;
+      return <div className="turn-sep"><span>{item.credits !== undefined ? `${item.credits.toLocaleString('it-IT')} crediti` : `$${item.costUsd.toFixed(3)}`} · {(item.durationMs / 1000).toFixed(0)} s{item.model ? ` · ${modelName(item.model)}` : ''}</span></div>;
   }
+}
+
+let MODEL_NAMES: Record<string, string> = {};
+const modelName = (id: string) => MODEL_NAMES[id] ?? id.replace(/^vivid:/, '');
+
+function ModelSelect({ models, value, onChange, className }: { models: ModelOption[]; value: string; onChange: (id: string) => void; className?: string }) {
+  const claude = models.filter((m) => m.engine === 'claude');
+  const vivid = models.filter((m) => m.engine === 'vivid');
+  return (
+    <select className={className} value={value} onChange={(e) => onChange(e.target.value)} title="Modello">
+      <optgroup label="Claude · abbonamento">{claude.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup>
+      {vivid.length > 0 && <optgroup label="VIVID · crediti">{vivid.map((m) => <option key={m.id} value={m.id} title={m.note}>{m.label}</option>)}</optgroup>}
+    </select>
+  );
+}
+
+/* ---------- files of the project folder ---------- */
+function FileNode({ e, depth, slug, onOpen, onAttach, tick }: { e: DirEntry; depth: number; slug: string; onOpen: (m: Media) => void; onAttach: (p: string) => void; tick: number }) {
+  const [open, setOpen] = useState(false);
+  const [kids, setKids] = useState<DirEntry[] | null>(null);
+  useEffect(() => { if (open) void desk.files.list(slug, e.path).then(setKids); }, [open, tick, slug, e.path]);
+  const click = () => {
+    if (e.isDir) { setOpen(!open); return; }
+    const m = localMedia(e.path);
+    if (m) onOpen(m); else void desk.files.open(e.path);
+  };
+  return (
+    <>
+      <div className="fnode" style={{ paddingLeft: 8 + depth * 14 }}>
+        <button className="fname" onClick={click} onDoubleClick={() => !e.isDir && desk.files.open(e.path)} title={e.path}>
+          <span className="ficon">{e.isDir ? (open ? '▾' : '▸') : IMG.test(e.name) ? '◩' : VID.test(e.name) ? '▶' : AUD.test(e.name) ? '♪' : '·'}</span>{e.name}
+        </button>
+        {!e.isDir && <button className="fadd" title="Allega al messaggio" onClick={() => onAttach(e.path)}>+</button>}
+      </div>
+      {open && kids?.map((k) => <FileNode key={k.path} e={k} depth={depth + 1} slug={slug} onOpen={onOpen} onAttach={onAttach} tick={tick} />)}
+    </>
+  );
+}
+function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick: number; onOpen: (m: Media) => void; onAttach: (p: string) => void }) {
+  const [entries, setEntries] = useState<DirEntry[]>([]);
+  const [local, setLocal] = useState(0);
+  useEffect(() => { void desk.files.list(project.slug).then(setEntries); }, [project.slug, tick, local]);
+  return (
+    <div className="files">
+      <div className="files-bar">
+        <span className="mono faint small" title={project.dir}>{(project.dir ?? '').split('/').slice(-2).join('/') || 'cartella del progetto'}</span>
+        <span className="spacer" />
+        <button className="link" onClick={() => setLocal((x) => x + 1)}>Aggiorna</button>
+      </div>
+      {entries.length === 0 ? <p className="faint small">Cartella vuota.</p> : entries.map((e) => <FileNode key={e.path} e={e} depth={0} slug={project.slug} onOpen={onOpen} onAttach={onAttach} tick={tick + local} />)}
+    </div>
+  );
 }
 
 /* ---------- settings ---------- */
@@ -157,7 +228,8 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
         </label>
         <div className="row2">
           <label>Modello
-            <select value={model} onChange={(e) => setModel(e.target.value)}>{settings.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select>
+            <ModelSelect models={settings.models} value={model} onChange={setModel} />
+            <small>{settings.models.find((m) => m.id === model)?.engine === 'vivid' ? `Pagato in crediti VIVID${settings.models.find((m) => m.id === model)?.note ? ` (${settings.models.find((m) => m.id === model)?.note})` : ''}.` : 'Con il tuo accesso Claude.'}</small>
           </label>
           <label>Ragionamento
             <select value={effort} onChange={(e) => setEffort(e.target.value as Settings['effort'])}>
@@ -174,13 +246,14 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
 }
 
 /* ---------- app ---------- */
-interface Permission { requestId: string; tool: string; input: unknown }
+interface Permission { requestId: string; tool: string; input: unknown; reason: string }
 
 const STARTERS = [
   'Ho una foto del prodotto: fammi 3 scatti per la scheda e-commerce su fondo chiaro',
   'Trasforma la mia ultima immagine in un video verticale di 6 secondi',
   'Fammi vedere gli ultimi 12 asset della galleria',
   'Quanti crediti ho e quanto costa un video con Seedance 2.5?',
+  'Guarda le foto di questa cartella e dimmi quali sono buone per la scheda prodotto',
 ];
 
 export function App() {
@@ -195,6 +268,8 @@ export function App() {
   const [dragging, setDragging] = useState(false);
   const [lightbox, setLightbox] = useState<Media | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [tab, setTab] = useState<'media' | 'files'>('media');
+  const [fileTick, setFileTick] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const slugRef = useRef<string | null>(null);
   slugRef.current = project?.slug ?? null;
@@ -234,11 +309,11 @@ export function App() {
       setProject((p) => p && ({ ...p, items: p.items.map((x) => (x.id === e.id && x.kind === 'text' ? { ...x, text: x.text + e.text } : x)) }));
     } else if (e.type === 'busy') {
       setBusy(e.busy);
-      if (!e.busy) { setPerms([]); refreshAccount(); refreshProjects(); }
+      if (!e.busy) { setPerms([]); refreshAccount(); refreshProjects(); setFileTick((x) => x + 1); }
     } else if (e.type === 'permission') {
-      setPerms((ps) => [...ps, { requestId: e.requestId, tool: e.tool, input: e.input }]);
+      setPerms((ps) => [...ps, { requestId: e.requestId, tool: e.tool, input: e.input, reason: e.reason }]);
     } else if (e.type === 'cost') {
-      setProject((p) => p && ({ ...p, costUsd: e.costUsd }));
+      setProject((p) => p && ({ ...p, costUsd: e.costUsd, credits: e.credits }));
     }
   }), [refreshAccount, refreshProjects]);
 
@@ -253,6 +328,17 @@ export function App() {
     const seen = new Set<string>();
     return all.reverse().filter((m) => (seen.has(m.url) ? false : (seen.add(m.url), true)));
   }, [project?.items]);
+
+  if (settings) MODEL_NAMES = Object.fromEntries(settings.models.map((m) => [m.id, m.label]));
+  const setModel = async (id: string) => setSettings(await desk.settings.set({ model: id }));
+
+  const openFolder = async () => {
+    const p = (await desk.projects.openFolder()) as Project | null;
+    if (!p) return;
+    refreshProjects();
+    setProject(p); setBusy(false); setPerms([]); setTab('files');
+    localStorage.setItem('lastProject', p.slug);
+  };
 
   const newProject = async () => {
     const name = `Progetto ${new Date().toLocaleDateString('it-IT', { day: '2-digit', month: 'short' })}`;
@@ -278,7 +364,8 @@ export function App() {
   };
 
   const useMedia = (m: Media) => {
-    setDraft((d) => `${d}${d && !d.endsWith(' ') ? ' ' : ''}[asset ${m.assetId ?? m.url}] `);
+    if (m.url.startsWith('vdesk-file:') && m.path) setAttachments((a) => [...new Set([...a, m.path!])]);
+    else setDraft((d) => `${d}${d && !d.endsWith(' ') ? ' ' : ''}[asset ${m.assetId ?? m.url}] `);
     setLightbox(null);
   };
 
@@ -292,11 +379,14 @@ export function App() {
     <div className="app" onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop}>
       <aside className="side">
         <div className="brand"><span className="wordmark">VIVID</span><span className="brand-sub">desk</span></div>
-        <button className="new" onClick={newProject}>+ Nuovo progetto</button>
+        <div className="new-row">
+          <button className="new" onClick={newProject}>+ Nuovo progetto</button>
+          <button className="new" onClick={openFolder} title="Lavora dentro una cartella che hai già, come in VSCode">Apri cartella…</button>
+        </div>
         <nav className="plist">
           {projects.map((p) => (
-            <button key={p.slug} className={`pitem ${p.slug === project?.slug ? 'on' : ''}`} onClick={() => openProject(p.slug)}>
-              <span>{p.name}</span>
+            <button key={p.slug} className={`pitem ${p.slug === project?.slug ? 'on' : ''}`} onClick={() => openProject(p.slug)} title={p.dir}>
+              <span>{p.dir && <span className="pfolder">▣ </span>}{p.name}</span>
               <small>{new Date(p.updatedAt).toLocaleDateString('it-IT', { day: '2-digit', month: 'short' })}</small>
             </button>
           ))}
@@ -319,8 +409,9 @@ export function App() {
           ) : <span className="ptitle">VIVID Desk</span>}
           <span className="spacer" />
           {project && <>
-            <span className="faint mono small">{settings?.models.find((m) => m.id === settings.model)?.label} · ${project.costUsd.toFixed(2)}</span>
-            <button className="ghost" onClick={() => desk.projects.reveal(project.slug)}>Cartella</button>
+            {settings && <ModelSelect className="model-pick" models={settings.models} value={settings.model} onChange={(id) => void setModel(id)} />}
+            <span className="faint mono small" title="Speso in questo progetto">${project.costUsd.toFixed(2)}{project.credits ? ` · ${project.credits.toLocaleString('it-IT', { maximumFractionDigits: 2 })} cr` : ''}</span>
+            <button className="ghost" onClick={() => desk.projects.reveal(project.slug)}>Finder</button>
             <button className="ghost" disabled={busy} onClick={async () => setProject(await desk.projects.newSession(project.slug))}>Nuova chat</button>
           </>}
         </header>
@@ -330,7 +421,7 @@ export function App() {
             <div className="empty">
               <div className="eyebrow">VIVID Desk</div>
               <h1>Cosa <em>creiamo</em> oggi?</h1>
-              <p className="muted">Trascina qui foto, video o audio. Claude lavora con i tuoi strumenti VIVID e ti mostra i risultati a destra.</p>
+              <p className="muted">Trascina qui foto, video o audio, oppure apri una cartella: il modello lavora sui suoi file e con i tuoi strumenti VIVID, e ti mostra i risultati a destra.</p>
               <div className="starters">{STARTERS.map((s) => <button key={s} onClick={() => setDraft(s)}>{s}</button>)}</div>
             </div>
           )}
@@ -338,8 +429,8 @@ export function App() {
             {project?.items.map((it) => <Item key={it.id} item={it} onOpen={setLightbox} />)}
             {perms.map((p) => (
               <div key={p.requestId} className="perm">
-                <div className="perm-title">Spende crediti: <strong>{label(p.tool)}</strong></div>
-                <pre>{JSON.stringify(p.input, null, 2)}</pre>
+                <div className="perm-title">{p.reason}: <strong>{label(p.tool)}</strong></div>
+                <pre>{typeof (p.input as { command?: unknown })?.command === 'string' ? (p.input as { command: string }).command : JSON.stringify(p.input, null, 2)}</pre>
                 <div className="perm-actions"><button className="ghost" onClick={() => answer(p.requestId, false)}>No</button><button className="primary" onClick={() => answer(p.requestId, true)}>Procedi</button></div>
               </div>
             ))}
@@ -364,10 +455,16 @@ export function App() {
       </main>
 
       <aside className="gallery">
-        <div className="eyebrow">Risultati</div>
-        {media.length === 0 ? <p className="faint small">Qui compaiono immagini, video e audio che VIVID restituisce in questo progetto.</p> : (
+        <div className="tabs">
+          <button className={tab === 'media' ? 'on' : ''} onClick={() => setTab('media')}>Risultati{media.length ? ` · ${media.length}` : ''}</button>
+          <button className={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>File</button>
+        </div>
+        {tab === 'media' && (media.length === 0 ? <p className="faint small">Qui compaiono immagini, video e audio che VIVID restituisce in questo progetto.</p> : (
           <div className="grid">{media.map((m) => <MediaThumb key={m.url} m={m} onOpen={setLightbox} />)}</div>
-        )}
+        ))}
+        {tab === 'files' && (project
+          ? <FilePanel project={project} tick={fileTick} onOpen={setLightbox} onAttach={(p) => setAttachments((a) => [...new Set([...a, p])])} />
+          : <p className="faint small">Apri un progetto o una cartella.</p>)}
       </aside>
 
       {dragging && <div className="dropzone"><span>Rilascia per allegare</span></div>}
