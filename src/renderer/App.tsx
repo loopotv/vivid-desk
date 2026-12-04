@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Account, AgentEvent, ChatItem, DirEntry, Media, ModelOption, Project, ProjectSummary, Settings } from './types';
 
 const desk = window.desk;
@@ -429,7 +429,35 @@ export function App() {
   const [attachments, setAttachments] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [lightbox, setLightbox] = useState<{ items: Media[]; index: number } | null>(null);
-  const [wide, setWide] = useState(() => localStorage.getItem('wideGallery') === '1');
+  // Column widths, dragged on the borders like VS Code; saved between sessions.
+  const SIDE = 236, GAL = 340, CHAT_MIN = 380;
+  const stored = (k: string, d: number) => { const v = Number(localStorage.getItem(k)); return Number.isFinite(v) && v > 0 ? v : d; };
+  const [sideW, setSideW] = useState(() => stored('sideWidth', SIDE));
+  const [galW, setGalW] = useState(() => stored('galleryWidth', localStorage.getItem('wideGallery') === '1' ? Math.round(innerWidth * 0.48) : GAL));
+  const wide = galW >= 480;
+  const fit = useCallback((side: number, gal: number) => {
+    const s = Math.min(420, Math.max(180, side));
+    const g = Math.min(innerWidth - s - CHAT_MIN, Math.max(260, gal));
+    return [s, Math.max(260, g)] as const;
+  }, []);
+  useEffect(() => { localStorage.setItem('sideWidth', String(sideW)); localStorage.setItem('galleryWidth', String(galW)); }, [sideW, galW]);
+  useEffect(() => {
+    const onResize = () => { const [s, g] = fit(sideW, galW); setSideW(s); setGalW(g); };
+    addEventListener('resize', onResize); return () => removeEventListener('resize', onResize);
+  }, [sideW, galW, fit]);
+  const [resizing, setResizing] = useState(false);
+  const startResize = (which: 'side' | 'gal') => (e: ReactPointerEvent) => {
+    e.preventDefault();
+    const x0 = e.clientX, s0 = sideW, g0 = galW;
+    setResizing(true);
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - x0;
+      const [s, g] = which === 'side' ? fit(s0 + dx, g0) : fit(s0, g0 - dx);
+      setSideW(s); setGalW(g);
+    };
+    const up = () => { setResizing(false); removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  };
   const [showSettings, setShowSettings] = useState(false);
   const [tab, setTab] = useState<'media' | 'files'>('media');
   const [fileTick, setFileTick] = useState(0);
@@ -460,7 +488,8 @@ export function App() {
   useEffect(() => desk.agent.onEvent((raw) => {
     const e = raw as AgentEvent;
     if (e.type === 'open') { if (e.slug !== slugRef.current) void openProject(e.slug); return; }
-    if (e.slug !== slugRef.current) { if (e.type === 'busy' && !e.busy) refreshProjects(); return; }
+    if (e.type === 'permission' || e.type === 'busy') refreshProjects();
+    if (e.slug !== slugRef.current) return;
     if (e.type === 'item') {
       setProject((p) => {
         if (!p) return p;
@@ -485,10 +514,29 @@ export function App() {
   useEffect(() => { void desk.files.watch(project?.slug ?? null); }, [project?.slug]);
   useEffect(() => desk.files.onChanged((slug) => { if (slug === slugRef.current) setFileTick((x) => x + 1); }), []);
 
+  // The chat follows the newest message unless the user scrolled up to read; then a button brings it back.
+  const stick = useRef(true);
+  const [away, setAway] = useState(false);
+  const toBottom = useCallback(() => {
+    const el = scroller.current; if (!el) return;
+    stick.current = true; setAway(false);
+    el.style.scrollBehavior = 'auto'; el.scrollTop = el.scrollHeight; el.style.scrollBehavior = '';
+  }, []);
+  const onScroll = () => {
+    const el = scroller.current; if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    stick.current = near; setAway(!near);
+  };
+  useEffect(() => { if (stick.current) toBottom(); }, [project?.items, perms, busy, toBottom]);
+  useEffect(() => { stick.current = true; requestAnimationFrame(toBottom); }, [project?.slug, toBottom]);
+  // Images and previews grow the thread after they load: keep following.
   useEffect(() => {
-    const el = scroller.current;
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 240) el.scrollTop = el.scrollHeight;
-  }, [project?.items, perms]);
+    const el = scroller.current?.querySelector('.thread');
+    if (!el) return;
+    const ro = new ResizeObserver(() => { if (stick.current) toBottom(); });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [project?.slug, toBottom]);
 
   const media = useMemo(() => {
     const all: Media[] = [];
@@ -513,10 +561,16 @@ export function App() {
     if (project) { const p = (await desk.projects.get(project.slug)) as Project; setProject((cur) => (cur && cur.slug === p.slug ? { ...cur, items: p.items } : cur)); }
     setFileTick((x) => x + 1);
   };
-  const toggleWide = () => setWide((w) => { localStorage.setItem('wideGallery', w ? '0' : '1'); return !w; });
+  const toggleWide = () => { const [s, g] = fit(sideW, wide ? GAL : Math.round(innerWidth * 0.48)); setSideW(s); setGalW(g); };
 
   if (settings) MODEL_NAMES = Object.fromEntries(settings.models.map((m) => [m.id, m.label]));
   const setModel = async (id: string) => setSettings(await desk.settings.set({ model: id }));
+  /** Automatic = spending calls go ahead without asking; the ones already waiting go ahead too (main approves them). */
+  const setAuto = async (on: boolean) => {
+    setSettings(await desk.settings.set({ confirmSpend: !on }));
+    if (on) setPerms((ps) => ps.filter((p) => p.reason !== 'Spende crediti'));
+    refreshProjects();
+  };
 
   const openFolder = async () => {
     const p = (await desk.projects.openFolder()) as Project | null;
@@ -539,7 +593,7 @@ export function App() {
     if (!t || busy) return;
     let p = project;
     if (!p) { p = (await desk.projects.create(t.slice(0, 40))) as Project; setProject(p); refreshProjects(); }
-    setDraft(''); setAttachments([]);
+    setDraft(''); setAttachments([]); stick.current = true;
     await desk.agent.send(p.slug, t, attachments);
   };
 
@@ -547,6 +601,7 @@ export function App() {
     if (!project) return;
     void desk.agent.permission(project.slug, requestId, ok);
     setPerms((ps) => ps.filter((x) => x.requestId !== requestId));
+    setTimeout(refreshProjects, 100);
   };
 
   const useMedia = (m: Media) => {
@@ -563,7 +618,9 @@ export function App() {
   };
 
   return (
-    <div className={`app ${wide ? 'wide' : ''}`} onDragOver={(e) => { e.preventDefault(); if (!isInternalDrag(e)) setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop}>
+    <div className={`app ${wide ? 'wide' : ''} ${resizing ? 'resizing' : ''}`} style={{ gridTemplateColumns: `${sideW}px minmax(${CHAT_MIN}px, 1fr) ${galW}px` }} onDragOver={(e) => { e.preventDefault(); if (!isInternalDrag(e)) setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop}>
+      <div className="splitter" style={{ left: sideW - 3 }} onPointerDown={startResize('side')} onDoubleClick={() => { const [s, g] = fit(SIDE, galW); setSideW(s); setGalW(g); }} title="Trascina per allargare · doppio clic: misura iniziale" />
+      <div className="splitter" style={{ right: galW - 3 }} onPointerDown={startResize('gal')} onDoubleClick={() => { const [s, g] = fit(sideW, GAL); setSideW(s); setGalW(g); }} title="Trascina per allargare · doppio clic: misura iniziale" />
       <aside className="side">
         <div className="brand"><span className="wordmark">VIVID</span><span className="brand-sub">desk</span></div>
         <div className="new-row">
@@ -574,6 +631,7 @@ export function App() {
           {projects.map((p) => (
             <button key={p.slug} className={`pitem ${p.slug === project?.slug ? 'on' : ''}`} onClick={() => openProject(p.slug)} title={p.dir}>
               <span>{p.dir && <span className="pfolder">▣ </span>}{p.name}</span>
+              {p.waiting ? <em className="pwait" title="Aspetta la tua conferma">conferma</em> : p.busy ? <em className="pbusy" title="Sta lavorando" /> : null}
               <small>{new Date(p.updatedAt).toLocaleDateString('it-IT', { day: '2-digit', month: 'short' })}</small>
             </button>
           ))}
@@ -603,7 +661,7 @@ export function App() {
           </>}
         </header>
 
-        <div className="scroll" ref={scroller}>
+        <div className="scroll" ref={scroller} onScroll={onScroll}>
           {(!project || project.items.length === 0) && (
             <div className="empty">
               <div className="eyebrow">VIVID Desk</div>
@@ -614,18 +672,28 @@ export function App() {
           )}
           <div className="thread">
             {project?.items.map((it) => <Item key={it.id} item={it} onOpen={openMedia} />)}
-            {perms.map((p) => (
-              <div key={p.requestId} className="perm">
-                <div className="perm-title">{p.reason}: <strong>{label(p.tool)}</strong></div>
-                <pre>{typeof (p.input as { command?: unknown })?.command === 'string' ? (p.input as { command: string }).command : JSON.stringify(p.input, null, 2)}</pre>
-                <div className="perm-actions"><button className="ghost" onClick={() => answer(p.requestId, false)}>No</button><button className="primary" onClick={() => answer(p.requestId, true)}>Procedi</button></div>
-              </div>
-            ))}
             {busy && perms.length === 0 && <div className="working"><span /><span /><span /></div>}
           </div>
         </div>
 
         <div className="composer">
+          {away && <button className="to-bottom" onClick={toBottom} title="Vai all'ultimo messaggio">↓</button>}
+          {perms.length > 0 && (
+            <div className="perm-dock">
+              {perms.map((p) => (
+                <div key={p.requestId} className="perm">
+                  <div className="perm-head"><span className="perm-dot" />Serve la tua conferma per continuare</div>
+                  <div className="perm-title">{p.reason}: <strong>{label(p.tool)}</strong></div>
+                  <details><summary>Dettagli</summary><pre>{typeof (p.input as { command?: unknown })?.command === 'string' ? (p.input as { command: string }).command : JSON.stringify(p.input, null, 2)}</pre></details>
+                  <div className="perm-actions">
+                    <button className="ghost" onClick={() => answer(p.requestId, false)}>No</button>
+                    {p.reason === 'Spende crediti' && <button className="ghost" onClick={() => void setAuto(true)} title="Procede con questa e con le prossime chiamate che spendono crediti">Procedi sempre</button>}
+                    <button className="primary go" onClick={() => answer(p.requestId, true)}>Procedi</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           {attachments.length > 0 && (
             <div className="attach-list">{attachments.map((a) => <span key={a} className="chip" title={a}>{base(a)}<button onClick={() => setAttachments((x) => x.filter((y) => y !== a))}>×</button></span>)}</div>
           )}
@@ -638,6 +706,14 @@ export function App() {
               ? <button className="stop" onClick={() => project && desk.agent.stop(project.slug)}>Ferma</button>
               : <button className="primary" disabled={!draft.trim()} onClick={() => void submit()}>Invia</button>}
           </div>
+          {settings && (
+            <div className="composer-meta">
+                <button className={`auto ${settings.confirmSpend ? '' : 'on'}`} onClick={() => void setAuto(settings.confirmSpend)}
+                  title={settings.confirmSpend ? 'Ora chiede conferma prima di ogni chiamata che spende crediti. Clic: procede da solo fino alla fine.' : 'Procede da solo con le chiamate che spendono crediti. Clic: torna a chiedere conferma.'}>
+                  <span className="auto-knob" />Automatica
+                </button>
+            </div>
+          )}
         </div>
       </main>
 

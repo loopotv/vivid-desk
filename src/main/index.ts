@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { answerPermission, isBusy, pendingPermissions, send, stop, type AgentEvent } from './agent';
+import { answerPermission, approvePendingSpend, isBusy, pendingPermissions, send, stop, type AgentEvent } from './agent';
 import { createProject, listProjects, openFolder, projectDir, readProject, saveProject, unlinkFolder, type Project } from './projects';
 import { getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
 import { isInside, listDir } from './local-tools';
@@ -60,7 +60,11 @@ function createWindow() {
 }
 
 ipcMain.handle('settings:get', async () => ({ ...getSettings(), models: await listModels() }));
-ipcMain.handle('settings:set', async (_e, patch: SettingsPatch) => ({ ...setSettings(patch), models: await listModels() }));
+ipcMain.handle('settings:set', async (_e, patch: SettingsPatch) => {
+  const s = setSettings(patch);
+  if (patch.confirmSpend === false) approvePendingSpend();
+  return { ...s, models: await listModels() };
+});
 ipcMain.handle('account:get', async () => {
   const key = getVividKey();
   if (!key) return null;
@@ -74,7 +78,7 @@ ipcMain.handle('account:get', async () => {
   }
 });
 
-ipcMain.handle('projects:list', () => listProjects());
+ipcMain.handle('projects:list', () => listProjects().map((p) => ({ ...p, busy: isBusy(p.slug), waiting: pendingPermissions(p.slug).length > 0 })));
 ipcMain.handle('projects:create', (_e, name: string) => { const p = createProject(name); open.set(p.slug, p); return { ...p, folder: projectDir(p.slug) }; });
 ipcMain.handle('projects:get', (_e, slug: string) => ({ ...getProject(slug), busy: isBusy(slug), perms: pendingPermissions(slug), folder: projectDir(slug) }));
 ipcMain.handle('projects:rename', (_e, slug: string, name: string) => { const p = getProject(slug); p.name = name; saveProject(p); return p; });

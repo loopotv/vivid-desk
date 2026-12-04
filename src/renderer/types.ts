@@ -8,7 +8,7 @@ export type ChatItem =
   | { kind: 'error'; id: string; text: string }
   | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string };
 export interface Project { slug: string; name: string; createdAt: number; updatedAt: number; sessionId?: string; items: ChatItem[]; costUsd: number; credits?: number; dir?: string; busy?: boolean; /** Approvals the running turn is waiting for. */ perms?: Array<{ requestId: string; tool: string; input: unknown; reason: string }>; /** Absolute path of the project folder (own or linked). */ folder?: string }
-export interface ProjectSummary { slug: string; name: string; updatedAt: number; dir?: string }
+export interface ProjectSummary { slug: string; name: string; updatedAt: number; dir?: string; busy?: boolean; /** A turn waits for Procedi. */ waiting?: boolean }
 export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
 export interface DirEntry { name: string; path: string; isDir: boolean; size: number; mtime: number; count?: number }
 export interface Settings {

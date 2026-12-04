@@ -21,6 +21,8 @@ export type AgentEvent =
   | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown; reason: string }
   | { type: 'cost'; slug: string; costUsd: number; credits: number };
 
+const SPEND = 'Spende crediti';
+
 /** vivid tools that never spend credits: they run without asking. */
 const FREE = new Set([
   'vivid_whoami', 'vivid_usage', 'vivid_list_models', 'vivid_list_music_providers', 'vivid_list_voices', 'vivid_list_references',
@@ -50,7 +52,7 @@ function approvalReason(tool: string, input: Record<string, unknown>, dir: strin
     return isInside(dir, target) ? null : 'Scrive fuori dalla cartella del progetto';
   }
   if (SHELL.has(name)) return 'Comando da terminale';
-  if (name.startsWith('vivid_')) return !getSettings().confirmSpend || FREE.has(name) ? null : 'Spende crediti';
+  if (name.startsWith('vivid_')) return !getSettings().confirmSpend || FREE.has(name) ? null : SPEND;
   return 'deny';
 }
 
@@ -116,6 +118,12 @@ export function answerPermission(slug: string, requestId: string, ok: boolean) {
   const r = running.get(slug);
   const p = r?.pending.get(requestId);
   if (p) { r!.pending.delete(requestId); p.resolve(ok); }
+}
+/** Automatic mode switched on mid-turn: the spending calls already waiting go ahead too. */
+export function approvePendingSpend(): void {
+  for (const r of running.values()) {
+    for (const p of [...r.pending.values()]) if (p.reason === SPEND) { r.pending.delete(p.requestId); p.resolve(true); }
+  }
 }
 /** Approvals still waiting: the window shows them again when the project is reopened or the page reloads. */
 export function pendingPermissions(slug: string): PendingPermission[] {
