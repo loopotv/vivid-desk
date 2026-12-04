@@ -106,15 +106,20 @@ function toolResultText(content: unknown): string {
   return '';
 }
 
-interface Running { abort: AbortController; pending: Map<string, (ok: boolean) => void> }
+export interface PendingPermission { requestId: string; tool: string; input: unknown; reason: string }
+interface Running { abort: AbortController; pending: Map<string, PendingPermission & { resolve: (ok: boolean) => void }> }
 const running = new Map<string, Running>();
 
 export const isBusy = (slug: string) => running.has(slug);
 export function stop(slug: string) { running.get(slug)?.abort.abort(); }
 export function answerPermission(slug: string, requestId: string, ok: boolean) {
   const r = running.get(slug);
-  const cb = r?.pending.get(requestId);
-  if (cb) { r!.pending.delete(requestId); cb(ok); }
+  const p = r?.pending.get(requestId);
+  if (p) { r!.pending.delete(requestId); p.resolve(ok); }
+}
+/** Approvals still waiting: the window shows them again when the project is reopened or the page reloads. */
+export function pendingPermissions(slug: string): PendingPermission[] {
+  return [...(running.get(slug)?.pending.values() ?? [])].map(({ requestId, tool, input, reason }) => ({ requestId, tool, input, reason }));
 }
 
 export async function send(project: Project, text: string, attachments: string[], emit: (e: AgentEvent) => void): Promise<void> {
@@ -160,7 +165,7 @@ export async function send(project: Project, text: string, attachments: string[]
   const ask = async (tool: string, input: unknown, reason: string): Promise<boolean> => {
     const requestId = randomUUID();
     const answered = new Promise<boolean>((resolve) => {
-      run.pending.set(requestId, resolve);
+      run.pending.set(requestId, { requestId, tool: bare(tool), input, reason, resolve });
       run.abort.signal.addEventListener('abort', () => resolve(false), { once: true });
     });
     emit({ type: 'permission', slug, requestId, tool: bare(tool), input, reason });

@@ -129,7 +129,16 @@ export function fitTurn(history: ChatMessage[]): ChatMessage[] {
 
 /** A turn that failed half way, made valid history: its tool results stay, an assistant note closes it. */
 export function closeTurn(history: ChatMessage[], reason: string): ChatMessage[] {
-  return [...history, { role: 'assistant', content: `(Turno interrotto prima della fine. ${reason} Il lavoro fatto sopra resta valido: se l'utente dice "continua", riprendi da qui senza rifarlo.)` }];
+  // Stopped while a call waited for approval or ran: every tool call needs its result, or the next request is refused.
+  const answered = new Set(history.filter((m) => m.role === 'tool').map((m) => m.toolCallId));
+  const out: ChatMessage[] = [];
+  for (const m of history) {
+    out.push(m);
+    for (const c of m.role === 'assistant' ? m.toolCalls ?? [] : []) {
+      if (!answered.has(c.id)) out.push({ role: 'tool', toolCallId: c.id, content: 'Interrotto prima del risultato: la chiamata potrebbe non essere partita. Controlla con vivid_list_jobs prima di rifarla.' });
+    }
+  }
+  return [...out, { role: 'assistant', content: `(Turno interrotto prima della fine. ${reason} Il lavoro fatto sopra resta valido: se l'utente dice "continua", riprendi da qui senza rifarlo.)` }];
 }
 
 /** Above this size (≈ 25k tokens) the older turns are replaced by a summary written by the same model. */

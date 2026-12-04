@@ -7,7 +7,7 @@ export type ChatItem =
   | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error' | 'denied'; output?: string; media?: Media[] }
   | { kind: 'error'; id: string; text: string }
   | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string };
-export interface Project { slug: string; name: string; createdAt: number; updatedAt: number; sessionId?: string; items: ChatItem[]; costUsd: number; credits?: number; dir?: string; busy?: boolean; /** Absolute path of the project folder (own or linked). */ folder?: string }
+export interface Project { slug: string; name: string; createdAt: number; updatedAt: number; sessionId?: string; items: ChatItem[]; costUsd: number; credits?: number; dir?: string; busy?: boolean; /** Approvals the running turn is waiting for. */ perms?: Array<{ requestId: string; tool: string; input: unknown; reason: string }>; /** Absolute path of the project folder (own or linked). */ folder?: string }
 export interface ProjectSummary { slug: string; name: string; updatedAt: number; dir?: string }
 export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
 export interface DirEntry { name: string; path: string; isDir: boolean; size: number; mtime: number; count?: number }
@@ -21,6 +21,7 @@ export type AgentEvent =
   | { type: 'item'; slug: string; item: ChatItem }
   | { type: 'delta'; slug: string; id: string; text: string }
   | { type: 'busy'; slug: string; busy: boolean }
+  | { type: 'open'; slug: string }
   | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown; reason: string }
   | { type: 'cost'; slug: string; costUsd: number; credits: number };
 

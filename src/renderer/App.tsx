@@ -442,7 +442,7 @@ export function App() {
 
   const openProject = useCallback(async (slug: string) => {
     const p = (await desk.projects.get(slug)) as Project;
-    setProject(p); setBusy(!!p.busy); setPerms([]);
+    setProject(p); setBusy(!!p.busy); setPerms(p.perms ?? []);
     localStorage.setItem('lastProject', slug);
   }, []);
 
@@ -459,6 +459,7 @@ export function App() {
 
   useEffect(() => desk.agent.onEvent((raw) => {
     const e = raw as AgentEvent;
+    if (e.type === 'open') { if (e.slug !== slugRef.current) void openProject(e.slug); return; }
     if (e.slug !== slugRef.current) { if (e.type === 'busy' && !e.busy) refreshProjects(); return; }
     if (e.type === 'item') {
       setProject((p) => {
@@ -478,7 +479,7 @@ export function App() {
     } else if (e.type === 'cost') {
       setProject((p) => p && ({ ...p, costUsd: e.costUsd, credits: e.credits }));
     }
-  }), [refreshAccount, refreshProjects]);
+  }), [refreshAccount, refreshProjects, openProject]);
 
   // The open project's folder is watched: new files show up without "Aggiorna".
   useEffect(() => { void desk.files.watch(project?.slug ?? null); }, [project?.slug]);

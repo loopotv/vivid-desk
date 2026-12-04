@@ -1,10 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, Notification, protocol, shell } from 'electron';
 import { statSync, watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { answerPermission, isBusy, send, stop, type AgentEvent } from './agent';
+import { answerPermission, isBusy, pendingPermissions, send, stop, type AgentEvent } from './agent';
 import { createProject, listProjects, openFolder, projectDir, readProject, saveProject, unlinkFolder, type Project } from './projects';
 import { getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
 import { isInside, listDir } from './local-tools';
@@ -21,7 +21,30 @@ function getProject(slug: string): Project {
   return p;
 }
 
-const emit = (e: AgentEvent) => win?.webContents.send('agent:event', e);
+const emit = (e: AgentEvent) => {
+  win?.webContents.send('agent:event', e);
+  if (e.type === 'permission') notifyApproval(e.slug, e.reason, e.tool);
+};
+
+/**
+ * A turn waiting for "Procedi" waits forever: when the window is in the background
+ * the user has to know. Clicking the notification brings the window up on that project.
+ */
+function notifyApproval(slug: string, reason: string, tool: string) {
+  if (!win || (win.isFocused() && !win.isMinimized())) return;
+  if (process.platform === 'darwin') app.dock?.bounce('critical');
+  else win.flashFrame(true);
+  if (!Notification.isSupported()) return;
+  const name = open.get(slug)?.name ?? slug;
+  const n = new Notification({ title: `${name}: serve la tua conferma`, body: `${reason}: ${tool.replace(/^vivid_/, '')}. Il lavoro è fermo finché non rispondi.` });
+  n.on('click', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+    win.webContents.send('agent:event', { type: 'open', slug });
+  });
+  n.show();
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -53,7 +76,7 @@ ipcMain.handle('account:get', async () => {
 
 ipcMain.handle('projects:list', () => listProjects());
 ipcMain.handle('projects:create', (_e, name: string) => { const p = createProject(name); open.set(p.slug, p); return { ...p, folder: projectDir(p.slug) }; });
-ipcMain.handle('projects:get', (_e, slug: string) => ({ ...getProject(slug), busy: isBusy(slug), folder: projectDir(slug) }));
+ipcMain.handle('projects:get', (_e, slug: string) => ({ ...getProject(slug), busy: isBusy(slug), perms: pendingPermissions(slug), folder: projectDir(slug) }));
 ipcMain.handle('projects:rename', (_e, slug: string, name: string) => { const p = getProject(slug); p.name = name; saveProject(p); return p; });
 ipcMain.handle('projects:newSession', (_e, slug: string) => {
   const p = getProject(slug);

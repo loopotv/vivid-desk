@@ -67,8 +67,10 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const after = fitTurn(h);
     const size = JSON.stringify(after).length;
     const newest = JSON.stringify(after).includes('4'.repeat(190_000));
-    const closed = closeTurn(after, 'Errore: prova');
-    if (before < 900_000 || size > 750_000 || !newest || closed.at(-1)?.role !== 'assistant') throw new Error(`before=${before} after=${size} newest=${newest}`);
+    // Stopped while vivid_generate_video waited for "Procedi": the call must get a result.
+    const closed = closeTurn([...after, { role: 'assistant', content: '', toolCalls: [{ id: 'v1', name: 'vivid_generate_video', arguments: {} }] }], 'Errore: prova');
+    const answered = closed.some((m) => m.role === 'tool' && m.toolCallId === 'v1');
+    if (before < 900_000 || size > 750_000 || !newest || !answered || closed.at(-1)?.role !== 'assistant') throw new Error(`before=${before} after=${size} newest=${newest}`);
     return `${before} → ${size} caratteri`;
   });
   writeFileSync(join(dir, 'sposta-me.txt'), 'x');
