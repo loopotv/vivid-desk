@@ -83,6 +83,7 @@ Ogni nuovo progetto nasce con queste cartelle (per una cartella aperta con "Apri
 - **Visore:** ← → tra i file della cartella, misure e durata, ★ Definitivo, Cestino, Finder. Le pagine `.html` (la previz) si aprono dentro l'app e si ricaricano quando il file cambia; `.md`, `.json`, `.js` si leggono come testo.
 - **move_file:** tool locale del motore VIVID per spostare file dentro la cartella senza chiedere conferma.
 - Test: `VDESK_TEST_PROMPT=-` salta il turno, `VDESK_TEST_LAYOUT=1` prepara le cartelle, `VDESK_SHOT_JS="passo;;passo"` esegue JS nella finestra prima dello screenshot.
+- `VDESK_DEBUG_REQ=1` (motore VIVID): stampa per ogni richiesta a /api/ai/chat la dimensione e le immagini che contiene. `VDESK_MODEL=vivid:gpt-5.6-luna` per provare spendendo poco.
 
 ## Windows (04/12/2026)
 

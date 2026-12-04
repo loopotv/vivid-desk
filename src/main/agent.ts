@@ -92,8 +92,8 @@ function imageParts(paths: string[]): ChatPart[] {
     const img = nativeImage.createFromPath(p);
     if (img.isEmpty()) continue;
     const { width, height } = img.getSize();
-    const small = width > 1280 || height > 1280 ? img.resize(width >= height ? { width: 1280 } : { height: 1280 }) : img;
-    out.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${small.toJPEG(82).toString('base64')}` } });
+    const small = width > 1024 || height > 1024 ? img.resize(width >= height ? { width: 1024 } : { height: 1024 }) : img;
+    out.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${small.toJPEG(80).toString('base64')}` } });
   }
   return out.slice(0, 6);
 }

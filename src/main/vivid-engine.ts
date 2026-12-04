@@ -105,8 +105,8 @@ function slim(history: ChatMessage[]): ChatMessage[] {
  * the newest images stay whole up to IMAGE_CHARS, older ones become a note (the model can
  * read the file again), then long tool output shrinks if the request is still too big.
  */
-const IMAGE_CHARS = 450_000;
-const REQUEST_CHARS = 750_000;
+const IMAGE_CHARS = 600_000;
+const REQUEST_CHARS = 800_000;
 export function fitTurn(history: ChatMessage[]): ChatMessage[] {
   let budget = IMAGE_CHARS;
   const out = [...history];
@@ -119,7 +119,7 @@ export function fitTurn(history: ChatMessage[]): ChatMessage[] {
         if (p.type !== 'image_url') return p;
         if (p.image_url.url.length <= budget) { budget -= p.image_url.url.length; return p; }
         budget = 0;
-        return { type: 'text' as const, text: '[immagine già vista: rileggila con read_file se ti serve di nuovo]' };
+        return { type: 'text' as const, text: '[immagine già vista più sopra: usa quello che ne hai scritto; rileggila con read_file solo se ti serve un dettaglio]' };
       }).reverse(),
     };
   }
@@ -211,6 +211,7 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
   const { client, tools } = await mcp(ctx.mcpConfig);
   const full = new Map(tools.map((t) => [t.name, t]));
   const chat = async (messages: ChatMessage[], withTools: boolean, maxTokens = 8000) => {
+    if (process.env.VDESK_DEBUG_REQ) console.log('request', JSON.stringify({ chars: JSON.stringify(messages).length, images: messages.flatMap((m, i) => (Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image_url').map((p) => `${i}:${m.role}:${(p as { image_url: { url: string } }).image_url.url.length}`) : [])) }));
     const res = await fetch(`${ctx.apiUrl}/api/ai/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Key': ctx.apiKey, 'User-Agent': `vivid-desk/${app.getVersion()}` },

@@ -12,7 +12,7 @@ import { nativeImage } from 'electron';
 export interface LocalToolDef { name: string; description: string; parameters: Record<string, unknown> }
 export interface LocalResult { text: string; isError?: boolean; /** data: URL of an image the model should see. */ image?: string }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'out', '.cache', '.DS_Store']);
+const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'out', '.cache', '.DS_Store', '.vivid-desk.json']);
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_OUT = 30_000;
 
@@ -100,8 +100,8 @@ function readFile(dir: string, a: Record<string, unknown>): LocalResult {
     const img = nativeImage.createFromPath(p);
     if (img.isEmpty()) return { text: `Immagine illeggibile: ${p}`, isError: true };
     const { width, height } = img.getSize();
-    const small = width > 1280 || height > 1280 ? img.resize(width >= height ? { width: 1280 } : { height: 1280 }) : img;
-    return { text: `Immagine ${p} (${width}×${height}, ${st.size} byte): eccola.`, image: `data:image/jpeg;base64,${small.toJPEG(82).toString('base64')}` };
+    const small = width > 1024 || height > 1024 ? img.resize(width >= height ? { width: 1024 } : { height: 1024 }) : img;
+    return { text: `Immagine ${p} (${width}×${height}, ${st.size} byte): eccola.`, image: `data:image/jpeg;base64,${small.toJPEG(80).toString('base64')}` };
   }
   const buf = readFileSync(p);
   if (buf.subarray(0, 8000).includes(0)) return { text: `File binario (${extname(p) || 'senza estensione'}, ${st.size} byte): non lo leggo come testo. Per un media usa run_command con ffprobe, o caricalo su VIVID.` };
@@ -197,7 +197,11 @@ function moveFile(dir: string, args: Record<string, unknown>): LocalResult {
   return { text: `Spostato in ${relative(dir, to)}` };
 }
 
+/** The app's own state (chat, history, credits): the model has it already, reading it only burns context. */
+const APP_STATE = '.vivid-desk.json';
+
 export async function runLocalTool(name: string, dir: string, args: Record<string, unknown>, signal: AbortSignal): Promise<LocalResult> {
+  if ([args.path, args.from, args.to].some((p) => typeof p === 'string' && basename(p) === APP_STATE)) return { text: `${APP_STATE} è lo stato interno dell'app (la chat che hai già): non serve leggerlo né modificarlo.`, isError: true };
   try {
     switch (name) {
       case 'read_file': return readFile(dir, args);
