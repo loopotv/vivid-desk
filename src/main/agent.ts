@@ -10,7 +10,7 @@ import { engineOf, getAnthropicKey, getSettings, getVividKey, VIVID_PREFIX } fro
 import { projectContext, systemPrompt } from './prompt';
 import { extractMedia, resolveKind } from './media';
 import { isInside, resolveIn } from './local-tools';
-import { runVividTurn, transcript, type ChatPart, type StdioConfig } from './vivid-engine';
+import { closeTurn, runVividTurn, transcript, type ChatMessage, type ChatPart, type StdioConfig } from './vivid-engine';
 import { app, nativeImage } from 'electron';
 import { producesResults, saveResult } from './layout';
 
@@ -329,6 +329,8 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
   const images = imageParts(attachments);
   const tools = new Map<string, ToolItem>();
   let credits = 0; let usedModel = model;
+  // Work done before a failure stays in the model's memory: "continua" resumes, it does not start over.
+  let partial: ChatMessage[] | null = null;
   try {
     project.llmHistory = await runVividTurn({
       apiUrl: settings.apiUrl, apiKey: getVividKey()!, model, effort: settings.effort,
@@ -341,6 +343,7 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
       onText: (text) => c.push({ kind: 'text', id: randomUUID(), text }),
       onToolStart: (id, name, input) => { const it: ToolItem = { kind: 'tool', id, name, input, status: 'running' }; tools.set(id, it); c.push(it); },
       onToolEnd: (id, _name, status, out) => { const it = tools.get(id); if (it) finishTool(project, c.push, it, status, out); },
+      onHistory: (h) => { partial = h; },
       onCompact: () => c.push({ kind: 'text', id: randomUUID(), text: '_(Ho riassunto i turni più vecchi per tenere basso il costo: il lavoro e i file restano.)_' }),
       onStep: (cr, m) => {
         credits += cr; usedModel = m;
@@ -351,6 +354,7 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
     });
     c.push({ kind: 'turn', id: randomUUID(), costUsd: 0, credits: Math.round(credits * 100) / 100, durationMs: Date.now() - c.startedAt, model: `${VIVID_PREFIX}${usedModel}` });
   } catch (err) {
+    if (partial) project.llmHistory = closeTurn(partial, c.run.abort.signal.aborted ? 'Interrotto dall\'utente.' : `Errore: ${err instanceof Error ? err.message : String(err)}`);
     if (c.run.abort.signal.aborted) c.push({ kind: 'error', id: randomUUID(), text: 'Interrotto.' });
     else c.push({ kind: 'error', id: randomUUID(), text: err instanceof Error ? err.message : String(err) });
   } finally {

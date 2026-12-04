@@ -99,6 +99,39 @@ function slim(history: ChatMessage[]): ChatMessage[] {
   });
 }
 
+/**
+ * Inside one turn the model can read many photos (read_file, attachments): each is a base64
+ * JPEG of 100–250k characters, and /api/ai/chat refuses requests over 900k. Before every call
+ * the newest images stay whole up to IMAGE_CHARS, older ones become a note (the model can
+ * read the file again), then long tool output shrinks if the request is still too big.
+ */
+const IMAGE_CHARS = 450_000;
+const REQUEST_CHARS = 750_000;
+export function fitTurn(history: ChatMessage[]): ChatMessage[] {
+  let budget = IMAGE_CHARS;
+  const out = [...history];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const m = out[i];
+    if (!Array.isArray(m.content) || !m.content.some((p) => p.type === 'image_url')) continue;
+    out[i] = {
+      ...m,
+      content: [...m.content].reverse().map((p) => {
+        if (p.type !== 'image_url') return p;
+        if (p.image_url.url.length <= budget) { budget -= p.image_url.url.length; return p; }
+        budget = 0;
+        return { type: 'text' as const, text: '[immagine già vista: rileggila con read_file se ti serve di nuovo]' };
+      }).reverse(),
+    };
+  }
+  if (JSON.stringify(out).length <= REQUEST_CHARS) return out;
+  return out.map((m, i) => (i < out.length - 2 && m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_TOOL_CHARS ? { ...m, content: `${m.content.slice(0, OLD_TOOL_CHARS)}\n… (accorciato)` } : m));
+}
+
+/** A turn that failed half way, made valid history: its tool results stay, an assistant note closes it. */
+export function closeTurn(history: ChatMessage[], reason: string): ChatMessage[] {
+  return [...history, { role: 'assistant', content: `(Turno interrotto prima della fine. ${reason} Il lavoro fatto sopra resta valido: se l'utente dice "continua", riprendi da qui senza rifarlo.)` }];
+}
+
 /** Above this size (≈ 25k tokens) the older turns are replaced by a summary written by the same model. */
 const SUMMARY_AT = Number(process.env.VDESK_SUMMARY_AT ?? 100_000);
 const KEEP_TURNS = 2;
@@ -167,6 +200,8 @@ export interface VividCtx {
   onStep: (credits: number, model: string) => void;
   /** The older turns were replaced by a summary. */
   onCompact?: () => void;
+  /** The history so far, after every complete step: kept if the turn fails half way. */
+  onHistory?: (history: ChatMessage[]) => void;
 }
 
 const MAX_STEPS = 60;
@@ -204,8 +239,8 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
 
   for (let step = 0; step < MAX_STEPS; step++) {
     if (ctx.signal.aborted) throw new Error('Interrotto.');
-    // A very long turn: shrink its own older tool output too (the last 4 messages stay whole).
-    if (JSON.stringify(history).length > HARD_CHARS) history = history.map((m, i) => (i < history.length - 4 && m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_TOOL_CHARS ? { ...m, content: `${m.content.slice(0, OLD_TOOL_CHARS)}\n… (accorciato)` } : m));
+    history = fitTurn(history);
+    ctx.onHistory?.(history);
     const { text = '', toolCalls = [], credits = 0, model = ctx.model } = await chat([{ role: 'system', content: ctx.system }, ...history], true);
     ctx.onStep(credits, model);
     if (text.trim()) ctx.onText(text.trim());

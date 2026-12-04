@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createProject, projectDir } from './projects';
 import { applyLayout, moveInto, promote } from './layout';
 import { runLocalTool } from './local-tools';
-import { mcpToolNames } from './vivid-engine';
+import { closeTurn, fitTurn, mcpToolNames, type ChatMessage } from './vivid-engine';
 import { vividStdio } from './agent';
 
 /**
@@ -55,6 +55,21 @@ export async function smoke(win: BrowserWindow, shot: string) {
     if (!throws(() => moveInto(p, dir, join(dir, '04-previz'), join(dir, '04-previz')))) return false;
     if (!throws(() => moveInto(p, dir, img, app.getPath('temp')))) return false;
     return 'into itself and outside refused';
+  });
+  // The Red-Skel turn (04/12): five photos read with read_file plus long tool output went past
+  // the 900k characters /api/ai/chat accepts. fitTurn must bring it under, keeping the newest photo.
+  await check('fit turn', () => {
+    const photo = (n: number): ChatMessage => ({ role: 'user', content: [{ type: 'text', text: `(immagine letta con read_file: st_${n}.jpg)` }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${String(n % 10).repeat(190_000)}` } }] });
+    const h: ChatMessage[] = [{ role: 'user', content: 'fai un video' }];
+    for (let i = 0; i < 5; i++) h.push({ role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name: 'read_file', arguments: {} }] }, { role: 'tool', toolCallId: `c${i}`, content: 'ok' }, photo(i));
+    for (let i = 0; i < 6; i++) h.push({ role: 'assistant', content: '', toolCalls: [{ id: `t${i}`, name: 'vivid_list_models', arguments: {} }] }, { role: 'tool', toolCallId: `t${i}`, content: 'x'.repeat(20_000) });
+    const before = JSON.stringify(h).length;
+    const after = fitTurn(h);
+    const size = JSON.stringify(after).length;
+    const newest = JSON.stringify(after).includes('4'.repeat(190_000));
+    const closed = closeTurn(after, 'Errore: prova');
+    if (before < 900_000 || size > 750_000 || !newest || closed.at(-1)?.role !== 'assistant') throw new Error(`before=${before} after=${size} newest=${newest}`);
+    return `${before} → ${size} caratteri`;
   });
   writeFileSync(join(dir, 'sposta-me.txt'), 'x');
   // Listing tools needs no account, but vivid-mcp refuses to start without a key (CI has none).
