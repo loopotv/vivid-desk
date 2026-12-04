@@ -8,7 +8,7 @@ import { answerPermission, isBusy, send, stop, type AgentEvent } from './agent';
 import { createProject, listProjects, openFolder, projectDir, readProject, saveProject, unlinkFolder, type Project } from './projects';
 import { getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
 import { isInside, listDir } from './local-tools';
-import { applyLayout, hasLayout, promote } from './layout';
+import { applyLayout, hasLayout, moveInto, promote } from './layout';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 let win: BrowserWindow | null = null;
@@ -76,6 +76,9 @@ ipcMain.handle('projects:hasLayout', (_e, slug: string) => hasLayout(projectDir(
 ipcMain.handle('projects:applyLayout', (_e, slug: string) => applyLayout(projectDir(slug), getProject(slug).name));
 /** "Definitivo": 05-lavorazione → 06-definitivi; returns the new path. */
 ipcMain.handle('files:promote', (_e, slug: string, path: string) => { const p = getProject(slug); const to = promote(p, projectDir(slug), path); saveProject(p); return to; });
+ipcMain.handle('files:move', (_e, slug: string, from: string, toDir: string) => {
+  const p = getProject(slug); const to = moveInto(p, projectDir(slug), normalize(from), normalize(toDir)); saveProject(p); return to;
+});
 ipcMain.handle('files:trash', async (_e, slug: string, path: string) => {
   if (!isInside(projectDir(slug), path) || path === projectDir(slug)) throw new Error('Fuori dalla cartella del progetto');
   await shell.trashItem(path);

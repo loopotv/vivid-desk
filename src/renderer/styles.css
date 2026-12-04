@@ -228,3 +228,8 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .top > * { white-space: nowrap; flex: none; }
 .top .ptitle { flex: 1 1 auto; min-width: 80px; }
 .top .spacer { flex: 1; }
+
+/* file panel drag and drop */
+.ftile[draggable=true], .fnode[draggable=true] { cursor: grab; }
+.drop-on { outline: 1.5px dashed var(--rose); outline-offset: -2px; background: rgba(230, 181, 150, .1) !important; }
+.fmove-err { margin: 6px 4px; cursor: pointer; }

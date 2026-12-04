@@ -35,6 +35,7 @@ const api = {
     open: (path: string) => ipcRenderer.invoke('files:open', path),
     promote: (slug: string, path: string) => ipcRenderer.invoke('files:promote', slug, path) as Promise<string>,
     trash: (slug: string, path: string) => ipcRenderer.invoke('files:trash', slug, path),
+    move: (slug: string, from: string, toDir: string) => ipcRenderer.invoke('files:move', slug, from, toDir) as Promise<string>,
     watch: (slug: string | null) => ipcRenderer.invoke('files:watch', slug),
     onChanged: (cb: (slug: string) => void) => {
       const l = (_e: unknown, slug: string) => cb(slug);

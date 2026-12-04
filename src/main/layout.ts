@@ -1,6 +1,6 @@
 import { app } from 'electron';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join, relative, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Media, Project } from './projects';
 import { getSettings, getVividKey } from './settings';
 
@@ -149,7 +149,30 @@ export function promote(project: Project, dir: string, path: string): string {
   const target = free(join(dir, FINAL, KIND_DIR[kind], basename(path)));
   mkdirSync(dirname(target), { recursive: true });
   renameSync(path, target);
-  for (const [k, v] of Object.entries(project.saved ?? {})) if (v === path) project.saved![k] = target;
-  for (const it of project.items) if (it.kind === 'tool' && it.media) it.media = it.media.map((x) => (x.path === path ? { ...x, path: target } : x));
+  relink(project, path, target);
+  return target;
+}
+
+/** Chat previews and saved results follow a moved file, or every file under a moved folder. */
+function relink(project: Project, from: string, to: string) {
+  const map = (p: string) => (p === from ? to : p.startsWith(from + sep) ? to + p.slice(from.length) : p);
+  for (const [k, v] of Object.entries(project.saved ?? {})) project.saved![k] = map(v);
+  for (const it of project.items) if (it.kind === 'tool' && it.media) it.media = it.media.map((x) => (x.path ? { ...x, path: map(x.path) } : x));
+}
+
+/**
+ * File panel drag and drop: moves a file or folder into another folder of the
+ * project, keeping its name (a "-2" suffix if taken). Returns the new path.
+ */
+export function moveInto(project: Project, dir: string, from: string, toDir: string): string {
+  const inside = (p: string) => { const r = relative(dir, p); return r !== '' && !r.startsWith('..') && !isAbsolute(r); };
+  if (!inside(from) || (toDir !== dir && !inside(toDir))) throw new Error('Fuori dalla cartella del progetto');
+  if (!existsSync(from)) throw new Error('File non trovato');
+  if (!existsSync(toDir) || !statSync(toDir).isDirectory()) throw new Error('La destinazione non è una cartella');
+  if (dirname(from) === toDir) return from;
+  if (toDir === from || toDir.startsWith(from + sep)) throw new Error('Non puoi spostare una cartella dentro sé stessa');
+  const target = free(join(toDir, basename(from)));
+  renameSync(from, target);
+  relink(project, from, target);
   return target;
 }

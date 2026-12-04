@@ -2,7 +2,7 @@ import { app, nativeImage, type BrowserWindow } from 'electron';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProject, projectDir } from './projects';
-import { applyLayout, promote } from './layout';
+import { applyLayout, moveInto, promote } from './layout';
 import { runLocalTool } from './local-tools';
 import { mcpToolNames } from './vivid-engine';
 import { vividStdio } from './agent';
@@ -50,6 +50,13 @@ export async function smoke(win: BrowserWindow, shot: string) {
   await check('vdesk-file', async () => { const s = await status(`vdesk-file://local${enc(img)}`); if (!s.startsWith('200')) throw new Error(s); return s; });
   await check('vdesk-thumb', async () => { const s = await status(`vdesk-thumb://local${enc(img)}?s=128`); if (!s.startsWith('200')) throw new Error(s); return s; });
   await check('promote', () => { const to = promote(p, dir, img); return existsSync(to) && /06-definitivi[\\/]immagini/.test(to) ? to : false; });
+  await check('move guards', () => {
+    const throws = (fn: () => unknown) => { try { fn(); return false; } catch { return true; } };
+    if (!throws(() => moveInto(p, dir, join(dir, '04-previz'), join(dir, '04-previz')))) return false;
+    if (!throws(() => moveInto(p, dir, img, app.getPath('temp')))) return false;
+    return 'into itself and outside refused';
+  });
+  writeFileSync(join(dir, 'sposta-me.txt'), 'x');
   // Listing tools needs no account, but vivid-mcp refuses to start without a key (CI has none).
   process.env.VIVID_API_KEY ??= 'vk_smoke';
   await check('vivid-mcp', async () => { const names = await mcpToolNames(vividStdio()); if (names.length < 20) throw new Error(`solo ${names.length} tool`); return `${names.length} tool`; });
@@ -75,6 +82,21 @@ export async function smoke(win: BrowserWindow, shot: string) {
   await check('file panel', async () => {
     const n = await win.webContents.executeJavaScript(`[...document.querySelectorAll('.ftile')].filter((e) => e.offsetParent !== null).length`) as number;
     return n >= 7 ? `${n} riquadri` : false;
+  });
+  await check('drag into folder', async () => {
+    const r = await win.webContents.executeJavaScript(`(() => {
+      const src = [...document.querySelectorAll('.ftile.ffile')].find((t) => t.textContent.includes('sposta-me.txt'));
+      const dst = [...document.querySelectorAll('.ftile.fdir')].find((t) => t.textContent.includes('02-brand-kit'));
+      if (!src || !dst) return 'FAIL tiles missing ' + !!src + ' ' + !!dst;
+      const dt = new DataTransfer();
+      src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return document.querySelector('.dropzone') ? 'FAIL chat dropzone shown' : 'ok';
+    })()`) as string;
+    if (!r.startsWith('ok')) throw new Error(r);
+    await new Promise((res) => setTimeout(res, 800));
+    return existsSync(join(dir, '02-brand-kit', 'sposta-me.txt')) && !existsSync(join(dir, 'sposta-me.txt')) ? 'moved' : false;
   });
   await check('screenshot', async () => { writeFileSync(shot, (await win.webContents.capturePage()).toPNG()); return shot; });
 

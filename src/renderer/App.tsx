@@ -223,7 +223,47 @@ function ModelSelect({ models, value, onChange, className }: { models: ModelOpti
 const glyph = (name: string) => (IMG.test(name) ? '◩' : VID.test(name) ? '▶' : AUD.test(name) ? '♪' : PAGE.test(name) ? '◈' : TEXT.test(name) ? '≡' : '·');
 type Open = (items: Media[], index: number) => void;
 
-function FileNode({ e, depth, slug, onOpen, onAttach, tick }: { e: DirEntry; depth: number; slug: string; onOpen: Open; onAttach: (p: string) => void; tick: number }) {
+/* ---------- drag and drop inside the file panel ---------- */
+const DND = 'application/x-vdesk-path';
+const isInternalDrag = (e: React.DragEvent) => e.dataTransfer.types.includes(DND);
+const dragProps = (path: string) => ({
+  draggable: true,
+  onDragStart: (e: React.DragEvent) => { e.dataTransfer.setData(DND, path); e.dataTransfer.effectAllowed = 'move'; },
+});
+type MoveErr = (msg: string | null) => void;
+/** Makes a folder (tile, tree row, breadcrumb) accept files dragged from the panel. */
+function useDropInto(slug: string, dir: string, onErr: MoveErr) {
+  const [over, setOver] = useState(false);
+  const props = {
+    onDragOver: (e: React.DragEvent) => { if (!isInternalDrag(e)) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; setOver(true); },
+    onDragLeave: () => setOver(false),
+    onDrop: (e: React.DragEvent) => {
+      if (!isInternalDrag(e)) return;
+      e.preventDefault(); e.stopPropagation(); setOver(false);
+      const from = e.dataTransfer.getData(DND);
+      if (!from || from === dir) return;
+      desk.files.move(slug, from, dir).then(() => onErr(null), (x: unknown) => onErr(String(x instanceof Error ? x.message : x).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')));
+    },
+  };
+  return { over, props };
+}
+function DirTile({ d, slug, onCd, onErr }: { d: DirEntry; slug: string; onCd: (p: string) => void; onErr: MoveErr }) {
+  const { over, props } = useDropInto(slug, d.path, onErr);
+  return (
+    <button className={`ftile fdir ${over ? 'drop-on' : ''}`} onClick={() => onCd(d.path)} title={d.path} {...dragProps(d.path)} {...props}>
+      <span className="fdir-icon" />
+      <span className="ftile-name">{d.name}</span>
+      <span className="ftile-sub">{d.count ? `${d.count} elementi` : 'vuota'}</span>
+    </button>
+  );
+}
+function Crumb({ path, slug, label, onCd, onErr }: { path: string; slug: string; label: string; onCd: (p: string) => void; onErr: MoveErr }) {
+  const { over, props } = useDropInto(slug, path, onErr);
+  return <button className={over ? 'drop-on' : ''} onClick={() => onCd(path)} title={path} {...props}>{label}</button>;
+}
+
+function FileNode({ e, depth, slug, onOpen, onAttach, tick, onErr }: { e: DirEntry; depth: number; slug: string; onOpen: Open; onAttach: (p: string) => void; tick: number; onErr: MoveErr }) {
+  const drop = useDropInto(slug, e.path, onErr);
   const [open, setOpen] = useState(false);
   const [kids, setKids] = useState<DirEntry[] | null>(null);
   useEffect(() => { if (open) void desk.files.list(slug, e.path).then(setKids); }, [open, tick, slug, e.path]);
@@ -234,19 +274,19 @@ function FileNode({ e, depth, slug, onOpen, onAttach, tick }: { e: DirEntry; dep
   };
   return (
     <>
-      <div className="fnode" style={{ paddingLeft: 8 + depth * 14 }}>
+      <div className={`fnode ${drop.over ? 'drop-on' : ''}`} style={{ paddingLeft: 8 + depth * 14 }} {...dragProps(e.path)} {...(e.isDir ? drop.props : {})}>
         <button className="fname" onClick={click} onDoubleClick={() => !e.isDir && desk.files.open(e.path)} title={e.path}>
           <span className="ficon">{e.isDir ? (open ? '▾' : '▸') : glyph(e.name)}</span>{e.name}
         </button>
         {!e.isDir && <button className="fadd" title="Allega al messaggio" onClick={() => onAttach(e.path)}>+</button>}
       </div>
-      {open && kids?.map((k) => <FileNode key={k.path} e={k} depth={depth + 1} slug={slug} onOpen={onOpen} onAttach={onAttach} tick={tick} />)}
+      {open && kids?.map((k) => <FileNode key={k.path} e={k} depth={depth + 1} slug={slug} onOpen={onOpen} onAttach={onAttach} tick={tick} onErr={onErr} />)}
     </>
   );
 }
 
 /** Folder view: tiles for sub-folders, QuickLook thumbnails for media, newest first. */
-function FileGrid({ cwd, slug, tick, onCd, onOpen, onAttach }: { cwd: string; slug: string; tick: number; onCd: (p: string) => void; onOpen: Open; onAttach: (p: string) => void }) {
+function FileGrid({ cwd, slug, tick, onCd, onOpen, onAttach, onErr }: { cwd: string; slug: string; tick: number; onCd: (p: string) => void; onOpen: Open; onAttach: (p: string) => void; onErr: MoveErr }) {
   const [entries, setEntries] = useState<DirEntry[] | null>(null);
   useEffect(() => { void desk.files.list(slug, cwd).then(setEntries); }, [slug, cwd, tick]);
   if (!entries) return null;
@@ -260,15 +300,9 @@ function FileGrid({ cwd, slug, tick, onCd, onOpen, onAttach }: { cwd: string; sl
   if (!dirs.length && !files.length) return <p className="faint small fgrid-empty">Cartella vuota.</p>;
   return (
     <div className="fgrid">
-      {dirs.map((d) => (
-        <button key={d.path} className="ftile fdir" onClick={() => onCd(d.path)} title={d.path}>
-          <span className="fdir-icon" />
-          <span className="ftile-name">{d.name}</span>
-          <span className="ftile-sub">{d.count ? `${d.count} elementi` : 'vuota'}</span>
-        </button>
-      ))}
+      {dirs.map((d) => <DirTile key={d.path} d={d} slug={slug} onCd={onCd} onErr={onErr} />)}
       {files.map((f) => (
-        <div key={f.path} className="ftile ffile">
+        <div key={f.path} className="ftile ffile" {...dragProps(f.path)}>
           <button className="ftile-hit" onClick={() => open(f)} onDoubleClick={() => desk.files.open(f.path)} title={f.path}>
             {IMG.test(f.name) || VID.test(f.name)
               ? <img className="ftile-img" src={thumbUrl(f.path, f.mtime)} loading="lazy" draggable={false} onError={(e) => { e.currentTarget.style.display = 'none'; }} />
@@ -291,6 +325,7 @@ function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick
   const [view, setView] = useState<'grid' | 'tree'>(() => (localStorage.getItem('fileView') as 'grid' | 'tree') ?? 'grid');
   const [entries, setEntries] = useState<DirEntry[]>([]);
   const [layout, setLayout] = useState(true);
+  const [moveErr, setMoveErr] = useState<string | null>(null);
   useEffect(() => { setCwd(root); }, [root]);
   useEffect(() => { void desk.projects.hasLayout(project.slug).then(setLayout); }, [project.slug, tick]);
   useEffect(() => { if (view === 'tree') void desk.files.list(project.slug).then(setEntries); }, [project.slug, tick, view]);
@@ -301,9 +336,9 @@ function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick
     <div className="files">
       <div className="files-bar">
         <nav className="crumbs">
-          <button onClick={() => setCwd(root)} title={root}>{base(root) || 'cartella'}</button>
+          <Crumb path={root} slug={project.slug} label={base(root) || 'cartella'} onCd={setCwd} onErr={setMoveErr} />
           {view === 'grid' && rel.map((part, i) => (
-            <span key={i}><span className="faint"> / </span><button onClick={() => setCwd([root, ...rel.slice(0, i + 1)].join(desk.sep))}>{part}</button></span>
+            <span key={i}><span className="faint"> / </span><Crumb path={[root, ...rel.slice(0, i + 1)].join(desk.sep)} slug={project.slug} label={part} onCd={setCwd} onErr={setMoveErr} /></span>
           ))}
         </nav>
         <span className="spacer" />
@@ -312,6 +347,7 @@ function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick
           <button className={view === 'tree' ? 'on' : ''} onClick={() => setV('tree')} title="Elenco">☰</button>
         </div>
       </div>
+      {moveErr && <p className="err small fmove-err" onClick={() => setMoveErr(null)}>{moveErr}</p>}
       {!layout && cwd === root && (
         <div className="layout-card">
           <div><strong>Prepara le cartelle</strong><p className="faint small">brief, brand kit, sorgenti, previz three.js, in lavorazione, definitivi, montaggio. I file che ci sono restano dove sono.</p></div>
@@ -319,8 +355,8 @@ function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick
         </div>
       )}
       {view === 'grid'
-        ? <FileGrid cwd={cwd} slug={project.slug} tick={tick} onCd={setCwd} onOpen={onOpen} onAttach={onAttach} />
-        : entries.length === 0 ? <p className="faint small">Cartella vuota.</p> : entries.map((e) => <FileNode key={e.path} e={e} depth={0} slug={project.slug} onOpen={onOpen} onAttach={onAttach} tick={tick} />)}
+        ? <FileGrid cwd={cwd} slug={project.slug} tick={tick} onCd={setCwd} onOpen={onOpen} onAttach={onAttach} onErr={setMoveErr} />
+        : entries.length === 0 ? <p className="faint small">Cartella vuota.</p> : entries.map((e) => <FileNode key={e.path} e={e} depth={0} slug={project.slug} onOpen={onOpen} onAttach={onAttach} tick={tick} onErr={setMoveErr} />)}
     </div>
   );
 }
@@ -520,12 +556,13 @@ export function App() {
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault(); setDragging(false);
+    if (isInternalDrag(e)) return;
     const paths = Array.from(e.dataTransfer.files).map((f) => desk.files.pathOf(f)).filter(Boolean);
     setAttachments((a) => [...new Set([...a, ...paths])]);
   };
 
   return (
-    <div className={`app ${wide ? 'wide' : ''}`} onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop}>
+    <div className={`app ${wide ? 'wide' : ''}`} onDragOver={(e) => { e.preventDefault(); if (!isInternalDrag(e)) setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop}>
       <aside className="side">
         <div className="brand"><span className="wordmark">VIVID</span><span className="brand-sub">desk</span></div>
         <div className="new-row">
