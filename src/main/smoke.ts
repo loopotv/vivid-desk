@@ -78,7 +78,7 @@ export async function smoke(win: BrowserWindow, shot: string) {
   process.env.VIVID_API_KEY ??= 'vk_smoke';
   await check('vivid-mcp', async () => { const names = await mcpToolNames(vividStdio()); if (names.length < 20) throw new Error(`solo ${names.length} tool`); return `${names.length} tool`; });
 
-  await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); location.reload()`);
+  await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); localStorage.setItem('fileView', 'grid'); location.reload()`);
   await new Promise((r) => setTimeout(r, 2500));
   // A long chat must scroll inside .scroll, not grow the window's grid row past the viewport.
   await check('chat scroll', async () => {

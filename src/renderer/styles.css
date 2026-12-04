@@ -38,7 +38,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .side { min-height: 0; overflow: hidden; border-right: 1px solid var(--line); background: var(--elev); display: flex; flex-direction: column; padding: 52px 14px 16px; -webkit-app-region: drag; }
 .side > * { -webkit-app-region: no-drag; }
 .brand { display: flex; align-items: baseline; gap: 8px; padding: 0 8px 22px; -webkit-app-region: drag; }
-.wordmark { font: 900 22px/1 var(--headline); letter-spacing: .02em; background: var(--iris); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: iris 9s linear infinite; }
+.wordmark { font: 900 22px/1 var(--headline); letter-spacing: .22em; margin-right: -.22em; background: var(--iris); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: iris 9s linear infinite; }
 .brand-sub { font: italic 400 17px/1 var(--display); color: var(--rose); }
 @keyframes iris { to { background-position: -220% 0; } }
 .new { text-align: left; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; font: 600 12.5px/1 var(--headline); letter-spacing: .02em; transition: border-color .2s, background .2s; }
