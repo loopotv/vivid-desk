@@ -168,8 +168,14 @@ export async function send(project: Project, text: string, attachments: string[]
       run.pending.set(requestId, { requestId, tool: bare(tool), input, reason, resolve });
       run.abort.signal.addEventListener('abort', () => resolve(false), { once: true });
     });
+    // The call's row says "in attesa della tua conferma", not "in corso", until the user answers.
+    const row = [...project.items].reverse().find((x) => x.kind === 'tool' && x.status === 'running' && x.name === bare(tool));
+    if (row) push({ ...row, status: 'waiting' } as ChatItem);
     emit({ type: 'permission', slug, requestId, tool: bare(tool), input, reason });
-    return answered;
+    const ok = await answered;
+    const cur = row && project.items.find((x) => x.id === row.id);
+    if (ok && cur?.kind === 'tool' && cur.status === 'waiting') push({ ...cur, status: 'running' });
+    return ok;
   };
   const startedAt = Date.now();
 
@@ -288,7 +294,7 @@ export async function send(project: Project, text: string, attachments: string[]
   } finally {
     for (const t of tools.values()) {
       const cur = project.items.find((x) => x.id === t.id);
-      if (cur && cur.kind === 'tool' && cur.status === 'running') push({ ...cur, status: 'error', output: cur.output ?? 'Interrotto prima del risultato.' });
+      if (cur && cur.kind === 'tool' && (cur.status === 'running' || cur.status === 'waiting')) push({ ...cur, status: 'error', output: cur.output ?? 'Interrotto prima del risultato.' });
     }
     running.delete(slug);
     saveProject(project);
@@ -365,7 +371,7 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
   } finally {
     for (const t of tools.values()) {
       const cur = project.items.find((x) => x.id === t.id);
-      if (cur && cur.kind === 'tool' && cur.status === 'running') c.push({ ...cur, status: 'error', output: 'Interrotto prima del risultato.' });
+      if (cur && cur.kind === 'tool' && (cur.status === 'running' || cur.status === 'waiting')) c.push({ ...cur, status: 'error', output: 'Interrotto prima del risultato.' });
     }
     running.delete(slug);
     saveProject(project);

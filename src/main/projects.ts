@@ -9,7 +9,7 @@ import type { ChatMessage } from './vivid-engine';
 export type ChatItem =
   | { kind: 'user'; id: string; text: string; attachments: string[]; at: number }
   | { kind: 'text'; id: string; text: string }
-  | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error' | 'denied'; output?: string; media?: Media[] }
+  | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'waiting' | 'done' | 'error' | 'denied'; output?: string; media?: Media[] }
   | { kind: 'error'; id: string; text: string }
   | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string };
 

@@ -99,6 +99,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 @keyframes pulse { 50% { opacity: .25; } }
 .tool-name { font: 600 12.5px/1 var(--headline); letter-spacing: .01em; }
 .tool-status { font: 400 11px var(--mono); color: var(--faint); }
+.tool-status.wait { color: var(--rose); }
 .tool-caret { margin-left: auto; color: var(--faint); }
 .tool-body { border-top: 1px solid var(--line); padding: 10px 12px; }
 .tool-label { font: 600 9.5px/1 var(--headline); letter-spacing: .2em; text-transform: uppercase; color: var(--faint); margin: 4px 0 6px; }

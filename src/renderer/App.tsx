@@ -167,7 +167,7 @@ function ToolRow({ item, onOpen }: { item: Extract<ChatItem, { kind: 'tool' }>; 
         <span className="tool-dot" />
         <span className="tool-name">{label(item.name)}</span>
         {toolHint(item.name, item.input) && <span className="tool-hint mono">{toolHint(item.name, item.input)}</span>}
-        <span className="tool-status">{item.status === 'running' ? 'in corso' : item.status === 'done' ? '' : item.status === 'denied' ? 'non approvato' : 'errore'}</span>
+        <span className={item.status === 'waiting' ? 'tool-status wait' : 'tool-status'}>{item.status === 'running' ? 'in corso' : item.status === 'waiting' ? 'in attesa della tua conferma' : item.status === 'done' ? '' : item.status === 'denied' ? 'non approvato' : 'errore'}</span>
         <span className="tool-caret">{open ? '−' : '+'}</span>
       </button>
       {open && (

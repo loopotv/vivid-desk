@@ -4,7 +4,7 @@ export interface Media { url: string; kind: 'image' | 'video' | 'audio' | 'file'
 export type ChatItem =
   | { kind: 'user'; id: string; text: string; attachments: string[]; at: number }
   | { kind: 'text'; id: string; text: string }
-  | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'done' | 'error' | 'denied'; output?: string; media?: Media[] }
+  | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'waiting' | 'done' | 'error' | 'denied'; output?: string; media?: Media[] }
   | { kind: 'error'; id: string; text: string }
   | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string };
 export interface Project { slug: string; name: string; createdAt: number; updatedAt: number; sessionId?: string; items: ChatItem[]; costUsd: number; credits?: number; dir?: string; busy?: boolean; /** Approvals the running turn is waiting for. */ perms?: Array<{ requestId: string; tool: string; input: unknown; reason: string }>; /** Absolute path of the project folder (own or linked). */ folder?: string }
