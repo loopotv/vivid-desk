@@ -56,6 +56,20 @@ export async function smoke(win: BrowserWindow, shot: string) {
 
   await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); location.reload()`);
   await new Promise((r) => setTimeout(r, 2500));
+  // A long chat must scroll inside .scroll, not grow the window's grid row past the viewport.
+  await check('chat scroll', async () => {
+    const r = await win.webContents.executeJavaScript(`(() => {
+      const s = document.querySelector('.scroll'); if (!s) return 'FAIL no .scroll';
+      const pad = document.createElement('div'); pad.style.height = '5000px'; s.appendChild(pad);
+      s.style.scrollBehavior = 'auto'; s.scrollTop = 1000;
+      const out = 'ch=' + s.clientHeight + ' sh=' + s.scrollHeight + ' top=' + s.scrollTop + ' vh=' + innerHeight;
+      const ok = s.clientHeight < innerHeight && s.scrollTop > 0;
+      pad.remove(); s.style.scrollBehavior = '';
+      return (ok ? 'ok ' : 'FAIL ') + out;
+    })()`) as string;
+    if (!r.startsWith('ok')) throw new Error(r);
+    return r;
+  });
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'File')?.click()`).catch(() => {});
   await new Promise((r) => setTimeout(r, 1500));
   await check('file panel', async () => {
