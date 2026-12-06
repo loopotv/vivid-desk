@@ -59,7 +59,7 @@ function loadedTools(history: ChatMessage[]): Set<string> {
   return out;
 }
 
-function toolDefs(tools: McpTool[], loaded: Set<string>): ToolDef[] {
+function toolDefs(tools: McpTool[], loaded: Set<string>, advisor = false): ToolDef[] {
   const defs: ToolDef[] = tools.map((t) => {
     if (CORE.has(t.name) || loaded.has(t.name)) return { name: t.name, description: t.description ?? '', parameters: t.inputSchema };
     return { name: t.name, description: `${firstSentence(t.description ?? '')} [Call vivid_tool_schema first.]`, parameters: STUB_PARAMS };
@@ -88,6 +88,13 @@ function toolDefs(tools: McpTool[], loaded: Set<string>): ToolDef[] {
       parameters: { type: 'object', properties: { topic: { type: 'string', enum: [...GUIDES] } }, required: ['topic'] },
     },
   );
+  if (advisor) {
+    defs.push({
+      name: 'vivid_ask_advisor',
+      description: 'Ask the senior art director (a stronger model) for a decision or a judgement. It sees this conversation and the latest photos; returns concrete advice. Costs a little: use it for creative and costly decisions, not routine steps.',
+      parameters: { type: 'object', properties: { question: { type: 'string', description: 'One self-contained question: what you need decided and the options you see.' } }, required: ['question'] },
+    });
+  }
   return defs;
 }
 
@@ -230,6 +237,29 @@ export async function compactHistory(history: ChatMessage[], call: (messages: Ch
   return { history, credits: 0, summarized: false };
 }
 
+/* ---------- the advisor: a stronger model, asked only for decisions ---------- */
+
+const ADVISOR_SYSTEM = `You are the senior art director and producer behind VIVID Desk, an app where an assistant model makes e-commerce content with VIVID (product photos, video, voice, music, edits). The assistant does the work and asks you only for decisions. You see its conversation with the user (long tool outputs are cut) and the latest photos it looked at.
+
+Answer the question with a decision, not a survey: what to do, with the concrete values (model slug, prompt text, framing, duration, number of variants) and one line on why. If the plan is wrong or wastes credits, say so and give the better one. Mind the cost: prefer the cheapest route that meets the brief. At most 200 words, in the user's language, no headings.`;
+const ADVISOR_CHARS = 60_000;
+const ADVISOR_IMAGES = 2;
+
+/** What the advisor reads: the conversation as text (newest kept), the latest photos, the question. */
+export function advisorBrief(history: ChatMessage[], question: string): ChatMessage[] {
+  const text = history.map(render).join('\n\n');
+  const convo = text.length > ADVISOR_CHARS ? `… (inizio tagliato)\n${text.slice(-ADVISOR_CHARS)}` : text;
+  const images: ChatPart[] = [];
+  for (let i = history.length - 1; i >= 0 && images.length < ADVISOR_IMAGES; i--) {
+    const c = history[i].content;
+    if (Array.isArray(c)) for (let j = c.length - 1; j >= 0 && images.length < ADVISOR_IMAGES; j--) if (c[j].type === 'image_url') images.unshift(c[j]);
+  }
+  return [
+    { role: 'system', content: ADVISOR_SYSTEM },
+    { role: 'user', content: [{ type: 'text', text: `<conversazione>\n${convo}\n</conversazione>\n\nDomanda dell'assistente: ${question}` }, ...images] },
+  ];
+}
+
 /* ---------- waiting for jobs without spending a model step per poll ---------- */
 
 const DONE = /"status"\s*:\s*"(completed|failed|cancell?ed|error|succeeded)"/i;
@@ -273,6 +303,8 @@ export async function waitJobs(
 
 export interface VividCtx {
   apiUrl: string; apiKey: string; model: string; effort: string;
+  /** VIVID model slug the working model can consult with vivid_ask_advisor. */
+  advisor?: string;
   dir: string; system: string; mcpConfig: StdioConfig;
   history: ChatMessage[]; userContent: string | ChatPart[];
   signal: AbortSignal;
@@ -295,14 +327,14 @@ const DENIED = "L'utente non ha approvato questa chiamata. Non riprovarla: chied
 export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
   const { client, tools } = await mcp(ctx.mcpConfig);
   const full = new Map(tools.map((t) => [t.name, t]));
-  const chat = async (messages: ChatMessage[], withTools: boolean, maxTokens = 8000) => {
+  const chat = async (messages: ChatMessage[], withTools: boolean, maxTokens = 8000, model = ctx.model) => {
     if (process.env.VDESK_DEBUG_REQ) console.log('request', JSON.stringify({ chars: JSON.stringify(messages).length, images: messages.flatMap((m, i) => (Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image_url').map((p) => `${i}:${m.role}:${(p as { image_url: { url: string } }).image_url.url.length}`) : [])) }));
     const res = await fetch(`${ctx.apiUrl}/api/ai/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Key': ctx.apiKey, 'User-Agent': `vivid-desk/${app.getVersion()}` },
       body: JSON.stringify({
-        model: ctx.model, maxTokens, reasoningEffort: withTools ? ctx.effort : 'low',
-        ...(withTools ? { tools: [...toolDefs(tools, loadedTools(messages)), ...LOCAL_TOOLS] } : {}),
+        model, maxTokens, reasoningEffort: withTools ? ctx.effort : 'low',
+        ...(withTools ? { tools: [...toolDefs(tools, loadedTools(messages), !!ctx.advisor), ...LOCAL_TOOLS] } : {}),
         messages,
       }),
       signal: ctx.signal,
@@ -355,6 +387,12 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
           return ((r.content ?? []) as Array<{ type: string; text?: string }>).map((p) => (p.type === 'text' ? p.text ?? '' : '')).join('\n');
         };
         try { out = await waitJobs(status, args, ctx.signal); isError = false; } catch (e) { out = e instanceof Error ? e.message : String(e); isError = true; }
+      } else if (call.name === 'vivid_ask_advisor' && ctx.advisor) {
+        try {
+          const d = await chat(advisorBrief(history, String(args.question ?? '')), false, 2000, ctx.advisor);
+          ctx.onStep(d.credits ?? 0, d.model ?? ctx.advisor);
+          out = d.text?.trim() || '(nessuna risposta)'; isError = !d.text?.trim();
+        } catch (e) { out = e instanceof Error ? e.message : String(e); isError = true; }
       } else if (call.name === 'vivid_tool_schema') {
         const t = full.get(String(args.name ?? ''));
         out = t ? JSON.stringify({ name: t.name, description: t.description, inputSchema: t.inputSchema }) : `Tool sconosciuto: ${String(args.name)}`;

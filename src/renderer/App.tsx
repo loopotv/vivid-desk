@@ -8,7 +8,7 @@ const REVEAL = desk.platform === 'win32' ? 'Esplora risorse' : desk.platform ===
 
 const TOOL_LABEL: Record<string, string> = {
   vivid_generate_image: 'Genera immagine', vivid_generate_video: 'Genera video', vivid_generate_music: 'Genera musica',
-  vivid_generate_voice: 'Genera voce', vivid_job_status: 'Stato job', vivid_wait_jobs: 'Attendo i job', vivid_list_models: 'Modelli', vivid_whoami: 'Account',
+  vivid_generate_voice: 'Genera voce', vivid_job_status: 'Stato job', vivid_wait_jobs: 'Attendo i job', vivid_ask_advisor: 'Chiedo al consulente', vivid_list_models: 'Modelli', vivid_whoami: 'Account',
   vivid_upload_file: 'Carica file', vivid_list_assets: 'Galleria', vivid_get_asset: 'Asset', vivid_retouch: 'Ritocco',
   vivid_upscale_image: 'Upscale immagine', vivid_upscale_video: 'Upscale video', vivid_transcribe: 'Trascrizione',
   vivid_edit_timeline: 'Modifica timeline', vivid_create_editor_project: 'Nuovo montaggio', vivid_render_project: 'Render',
@@ -368,8 +368,10 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
   const [model, setModel] = useState(settings.model);
   const [effort, setEffort] = useState(settings.effort);
   const [confirmSpend, setConfirmSpend] = useState(settings.confirmSpend);
+  const [advisor, setAdvisor] = useState(settings.advisor);
+  const vividModels = settings.models.filter((m) => m.engine === 'vivid');
   const save = async () => {
-    const patch: Record<string, unknown> = { model, effort, confirmSpend };
+    const patch: Record<string, unknown> = { model, effort, confirmSpend, advisor };
     if (vividKey) patch.vividKey = vividKey;
     if (anthropicKey) patch.anthropicKey = anthropicKey;
     onSaved(await desk.settings.set(patch));
@@ -399,6 +401,15 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
             </select>
           </label>
         </div>
+        {settings.models.find((m) => m.id === model)?.engine === 'vivid' && (
+          <label>Consulente
+            <select value={advisor} onChange={(e) => setAdvisor(e.target.value)}>
+              <option value="">nessuno</option>
+              {vividModels.filter((m) => m.id !== model).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+            <small>{advisor && advisor !== model ? 'Il modello che lavora gli chiede le decisioni creative e quelle che costano: il lavoro di routine resta sul modello economico.' : 'Il modello lavora e decide da solo.'}</small>
+          </label>
+        )}
         <label className="check"><input type="checkbox" checked={confirmSpend} onChange={(e) => setConfirmSpend(e.target.checked)} /> Chiedimi conferma prima di ogni chiamata che spende crediti</label>
         <small className="faint mono">Progetti in {settings.projectsDir}</small>
         <div className="modal-actions"><button className="ghost" onClick={onClose}>Annulla</button><button className="primary" onClick={save}>Salva</button></div>

@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { createProject, projectDir } from './projects';
 import { applyLayout, moveInto, promote } from './layout';
 import { runLocalTool } from './local-tools';
-import { closeTurn, fitTurn, mcpToolNames, waitJobs, type ChatMessage } from './vivid-engine';
+import { advisorBrief, closeTurn, fitTurn, mcpToolNames, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
+import { systemPrompt } from './prompt';
 import { vividStdio } from './agent';
 
 /**
@@ -94,6 +95,23 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const stopped = await waitJobs(async () => '{"status":"processing"}', { jobIds: ['x'] }, ac.signal, 1000).then(() => false, () => true);
     if (!stopped) throw new Error('non si ferma con Interrompi');
     return `3 job, ${seen.a + seen.b + seen.r} controlli, 0 passaggi del modello`;
+  });
+  // The advisor reads the conversation as text, the 2 latest photos and the question; the prompt offers it only with an advisor.
+  await check('advisor', async () => {
+    const img = (n: string): ChatPart => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${n}` } });
+    const h: ChatMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'brief' }, img('A')] },
+      { role: 'assistant', content: '', toolCalls: [{ id: 't', name: 'read_file', arguments: { path: 'x.jpg' } }] },
+      { role: 'tool', toolCallId: 't', content: 'z'.repeat(70_000) },
+      { role: 'user', content: [{ type: 'text', text: '(immagine letta con read_file: x.jpg)' }, img('B'), img('C')] },
+    ];
+    const b = advisorBrief(h, 'quale scatto?');
+    const parts = b[1].content as ChatPart[];
+    const imgs = parts.filter((p) => p.type === 'image_url').map((p) => (p as { image_url: { url: string } }).image_url.url.slice(-1));
+    const text = (parts[0] as { text: string }).text;
+    if (imgs.join('') !== 'BC' || !text.endsWith('quale scatto?') || text.length > 62_000 || !text.includes('read_file')) throw new Error(`imgs=${imgs} len=${text.length}`);
+    if (!systemPrompt('vivid', true).includes('vivid_ask_advisor') || systemPrompt('vivid', false).includes('vivid_ask_advisor')) throw new Error('prompt');
+    return `${text.length} caratteri + ${imgs.length} foto`;
   });
   writeFileSync(join(dir, 'sposta-me.txt'), 'x');
   // Listing tools needs no account, but vivid-mcp refuses to start without a key (CI has none).

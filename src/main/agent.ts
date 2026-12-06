@@ -32,7 +32,7 @@ const FREE = new Set([
   'vivid_render_project', 'vivid_render_status', 'vivid_music_status', 'vivid_product_sheet', 'vivid_record_ui', 'vivid_buy_credits',
 ]);
 const bare = (tool: string) => tool.replace(/^mcp__vivid__/, '');
-const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'read_file', 'list_files', 'search_files', 'vivid_tool_schema', 'vivid_guide', 'vivid_wait_jobs']);
+const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'read_file', 'list_files', 'search_files', 'vivid_tool_schema', 'vivid_guide', 'vivid_wait_jobs', 'vivid_ask_advisor']);
 const FILE_WRITE = new Set(['Write', 'Edit', 'NotebookEdit', 'write_file', 'edit_file']);
 const SHELL = new Set(['Bash', 'run_command']);
 
@@ -345,6 +345,8 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
   const slug = project.slug;
   const settings = getSettings();
   const model = settings.model.slice(VIVID_PREFIX.length);
+  // The advisor only makes sense for another, VIVID-served model.
+  const advisor = settings.advisor.startsWith(VIVID_PREFIX) && settings.advisor !== settings.model ? settings.advisor.slice(VIVID_PREFIX.length) : undefined;
   const images = imageParts(attachments);
   const tools = new Map<string, ToolItem>();
   let credits = 0; let usedModel = model;
@@ -352,8 +354,8 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
   let partial: ChatMessage[] | null = null;
   try {
     project.llmHistory = await runVividTurn({
-      apiUrl: settings.apiUrl, apiKey: getVividKey()!, model, effort: settings.effort,
-      dir: c.dir, system: systemPrompt('vivid'), mcpConfig: vividStdio(),
+      apiUrl: settings.apiUrl, apiKey: getVividKey()!, model, effort: settings.effort, advisor,
+      dir: c.dir, system: systemPrompt('vivid', !!advisor), mcpConfig: vividStdio(),
       history: project.llmHistory ?? [],
       userContent: images.length ? [{ type: 'text', text: prompt }, ...images] : prompt,
       signal: c.run.abort.signal,
@@ -365,7 +367,7 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
       onHistory: (h) => { partial = h; },
       onCompact: () => c.push({ kind: 'text', id: randomUUID(), text: '_(Ho riassunto i turni più vecchi per tenere basso il costo: il lavoro e i file restano.)_' }),
       onStep: (cr, m) => {
-        credits += cr; usedModel = m;
+        credits += cr; if (m !== advisor) usedModel = m;
         project.credits = (project.credits ?? 0) + cr;
         c.emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits });
         saveProject(project);

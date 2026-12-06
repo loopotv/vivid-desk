@@ -47,7 +47,7 @@ const cachedSkill: Partial<Record<'claude' | 'vivid', string>> = {};
  */
 const OS = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux';
 
-export function systemPrompt(engine: 'claude' | 'vivid' = 'claude'): string {
+export function systemPrompt(engine: 'claude' | 'vivid' = 'claude', advisor = false): string {
   const skill = (cachedSkill[engine] ??= loadSkill(engine === 'claude'));
   // The Claude engine's Bash is bash everywhere (Git Bash on Windows); the VIVID engine's run_command is PowerShell on Windows.
   const SHELL = engine === 'vivid' && process.platform === 'win32' ? 'PowerShell' : 'shell';
@@ -67,7 +67,8 @@ How this app works:
 - .vivid-desk.json in the project folder is the app's own state (this chat): never read or edit it.
 - Lists (vivid_list_models, vivid_list_voices, vivid_list_music_providers…) do not change during a conversation: call each one once and reuse the answer.
 - Photos are heavy: read only the ones you need. Right after reading each one, say in your reply, in one line, what matters (product, light, framing): in the text of your message, not in a file. Older images in the conversation are later replaced by a note, and that line is what you will have left.
-- Generation is asynchronous: start the job, then ${engine === 'vivid' ? 'call vivid_wait_jobs ONCE with every jobId you started (it waits for you and is free; never poll vivid_job_status in a loop)' : 'poll vivid_job_status (or the matching *_status tool) until it is done'}, instead of asking the user to wait.${engine === 'vivid' ? '\n- Some tools with very large parameters show a short schema: call vivid_tool_schema with their name before the first call, then pass the arguments it describes.\n- The skill below points to references/*.md: read one with vivid_guide({"topic": "images" | "video" | "audio" | "editing" | "screen-recording"}) before working in that area (free).' : ''}
+- Generation is asynchronous: start the job, then ${engine === 'vivid' ? 'call vivid_wait_jobs ONCE with every jobId you started (it waits for you and is free; never poll vivid_job_status in a loop)' : 'poll vivid_job_status (or the matching *_status tool) until it is done'}, instead of asking the user to wait.${engine === 'vivid' ? '\n- Some tools with very large parameters show a short schema: call vivid_tool_schema with their name before the first call, then pass the arguments it describes.\n- The skill below points to references/*.md: read one with vivid_guide({"topic": "images" | "video" | "audio" | "editing" | "screen-recording"}) before working in that area (free).' : ''}${engine === 'vivid' && advisor ? `
+- A senior art director (a stronger model) is on call through vivid_ask_advisor. It sees this conversation and the latest photos. Ask it, with one self-contained question, before: deciding what to make from a brief or a photo (shots, look, models, prompts) when the work costs more than a few credits; any video or batch; judging whether a result is good enough to show or deliver; and after two failed attempts at the same thing. Then follow its advice. Do not ask it about routine steps (files, uploads, waiting, renaming) or things the user already decided. Do not tell the user you asked: just do the work better.` : ''}
 
 <vivid_skill>
 ${skill}
