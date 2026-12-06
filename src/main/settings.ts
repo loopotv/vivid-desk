@@ -22,10 +22,12 @@ export interface Settings {
   vividKeySource: 'settings' | 'env' | 'none';
   /** VIVID model the working model can consult (vivid_ask_advisor); '' = none. */
   advisor: string;
+  /** Credits one turn may spend (models + generations) before it asks to go on; 0 = no cap. */
+  turnCreditCap: number;
 }
 interface Stored {
   vividKeyEnc?: string; anthropicKeyEnc?: string; apiUrl?: string; projectsDir?: string;
-  model?: string; effort?: Effort; confirmSpend?: boolean; advisor?: string;
+  model?: string; effort?: Effort; confirmSpend?: boolean; advisor?: string; turnCreditCap?: number;
   /** Projects that live in a folder the user opened (slug → absolute path), outside projectsDir. */
   linked?: Record<string, string>;
 }
@@ -35,6 +37,8 @@ export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const DEFAULT_VIVID_MODEL = 'vivid:gpt-5.6-luna';
 /** A cheap VIVID model works, Opus decides when asked (06/12/2026). */
 export const DEFAULT_ADVISOR = 'vivid:claude-opus-5.5';
+/** Per-turn credit cap: a session with the Opus advisor costs ~6, Opus alone ~30 (06/12/2026). */
+export const DEFAULT_TURN_CAP = 20;
 export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
 /** Claude through the Agent SDK (Anthropic API key; Claude Code login only with VDESK_CLAUDE_LOGIN=1). */
 export const CLAUDE_MODELS: ModelOption[] = [
@@ -96,6 +100,7 @@ export function getSettings(): Settings {
     claudeLogin: process.env.VDESK_CLAUDE_LOGIN === '1',
     vividKeySource,
     advisor: process.env.VDESK_ADVISOR ?? s.advisor ?? DEFAULT_ADVISOR,
+    turnCreditCap: process.env.VDESK_TURN_CAP ? Number(process.env.VDESK_TURN_CAP) : s.turnCreditCap ?? DEFAULT_TURN_CAP,
   };
 }
 
@@ -112,7 +117,7 @@ export function setLinked(slug: string, dir: string | null) {
 
 export interface SettingsPatch {
   vividKey?: string; anthropicKey?: string; apiUrl?: string; projectsDir?: string;
-  model?: string; effort?: Effort; confirmSpend?: boolean; advisor?: string;
+  model?: string; effort?: Effort; confirmSpend?: boolean; advisor?: string; turnCreditCap?: number;
 }
 export function setSettings(p: SettingsPatch): Settings {
   const s = readStored();
@@ -124,6 +129,7 @@ export function setSettings(p: SettingsPatch): Settings {
   if (p.effort !== undefined) s.effort = p.effort;
   if (p.confirmSpend !== undefined) s.confirmSpend = p.confirmSpend;
   if (p.advisor !== undefined) s.advisor = p.advisor;
+  if (p.turnCreditCap !== undefined && Number.isFinite(p.turnCreditCap)) s.turnCreditCap = Math.max(0, p.turnCreditCap);
   writeStored(s);
   return getSettings();
 }

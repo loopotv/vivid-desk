@@ -21,6 +21,8 @@ It works like a coding agent in an editor, except that the tools make content in
 
 On the VIVID engine a cheap model does the work and asks a stronger one only for decisions: with **Consulente** (Settings, default Opus 5.5) the working model consults it before creative or costly choices and after repeated failures. Waiting for jobs costs nothing, and Claude models on VIVID reuse the prompt cache between steps.
 
+Every turn has a **credit cap** (Settings, default 20 credits): model steps and generations count together, on both engines, and past the cap the app asks before going on, automatic mode included. Yes grants another 20; no stops the turn, and "continua" picks it up.
+
 Image, video and audio generation is always billed in VIVID credits; prices are listed in the app before you spend.
 
 ## Get started

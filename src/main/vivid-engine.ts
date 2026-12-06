@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { CAP_DENIED, CAP_STOP } from './turn-budget';
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -319,6 +320,9 @@ export interface VividCtx {
   onCompact?: () => void;
   /** The history so far, after every complete step: kept if the turn fails half way. */
   onHistory?: (history: ChatMessage[]) => void;
+  /** Per-turn credit cap: called before each model step after the first (no tool) and before each
+   *  tool call (its name). false = stop: a step ends the turn, a tool call is refused. */
+  budget?: (tool?: string) => Promise<boolean>;
 }
 
 const MAX_STEPS = 60;
@@ -357,6 +361,7 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
 
   for (let step = 0; step < MAX_STEPS; step++) {
     if (ctx.signal.aborted) throw new Error('Interrotto.');
+    if (step > 0 && ctx.budget && !(await ctx.budget())) throw new Error(CAP_STOP);
     history = fitTurn(history);
     ctx.onHistory?.(history);
     const { text = '', toolCalls = [], credits = 0, model = ctx.model } = await chat([{ role: 'system', content: ctx.system }, ...history], true);
@@ -371,6 +376,11 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
       const args = call.arguments ?? {};
       ctx.onToolStart(id, call.name, args);
       const reason = ctx.approval(call.name, args);
+      if (ctx.budget && !(await ctx.budget(call.name))) {
+        ctx.onToolEnd(id, call.name, 'denied', CAP_DENIED);
+        history.push({ role: 'tool', toolCallId: call.id, content: CAP_DENIED });
+        continue;
+      }
       if (reason && !(await ctx.ask(call.name, args, reason))) {
         ctx.onToolEnd(id, call.name, 'denied', DENIED);
         history.push({ role: 'tool', toolCallId: call.id, content: DENIED });

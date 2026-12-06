@@ -8,7 +8,7 @@ const REVEAL = desk.platform === 'win32' ? 'Esplora risorse' : desk.platform ===
 
 const TOOL_LABEL: Record<string, string> = {
   vivid_generate_image: 'Genera immagine', vivid_generate_video: 'Genera video', vivid_generate_music: 'Genera musica',
-  vivid_generate_voice: 'Genera voce', vivid_job_status: 'Stato job', vivid_wait_jobs: 'Attendo i job', vivid_ask_advisor: 'Chiedo al consulente', vivid_list_models: 'Modelli', vivid_whoami: 'Account',
+  vivid_generate_voice: 'Genera voce', vivid_job_status: 'Stato job', vivid_wait_jobs: 'Attendo i job', vivid_ask_advisor: 'Chiedo al consulente', turn_cap: 'continuo?', vivid_list_models: 'Modelli', vivid_whoami: 'Account',
   vivid_upload_file: 'Carica file', vivid_list_assets: 'Galleria', vivid_get_asset: 'Asset', vivid_retouch: 'Ritocco',
   vivid_upscale_image: 'Upscale immagine', vivid_upscale_video: 'Upscale video', vivid_transcribe: 'Trascrizione',
   vivid_edit_timeline: 'Modifica timeline', vivid_create_editor_project: 'Nuovo montaggio', vivid_render_project: 'Render',
@@ -369,9 +369,12 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
   const [effort, setEffort] = useState(settings.effort);
   const [confirmSpend, setConfirmSpend] = useState(settings.confirmSpend);
   const [advisor, setAdvisor] = useState(settings.advisor);
+  const [turnCap, setTurnCap] = useState(String(settings.turnCreditCap));
   const vividModels = settings.models.filter((m) => m.engine === 'vivid');
   const save = async () => {
     const patch: Record<string, unknown> = { model, effort, confirmSpend, advisor };
+    const cap = Number(turnCap.replace(',', '.'));
+    if (turnCap.trim() !== '' && Number.isFinite(cap) && cap >= 0) patch.turnCreditCap = cap;
     if (vividKey) patch.vividKey = vividKey;
     if (anthropicKey) patch.anthropicKey = anthropicKey;
     onSaved(await desk.settings.set(patch));
@@ -410,6 +413,10 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
             <small>{advisor && advisor !== model ? 'Il modello che lavora gli chiede le decisioni creative e quelle che costano: il lavoro di routine resta sul modello economico.' : 'Il modello lavora e decide da solo.'}</small>
           </label>
         )}
+        <label>Tetto crediti per turno
+          <input type="number" min={0} step={5} value={turnCap} onChange={(e) => setTurnCap(e.target.value)} />
+          <small>{Number(turnCap) > 0 ? `Quando un turno supera ${turnCap} crediti (modelli e generazioni insieme) ti chiede se continuare, anche in modalità automatica.` : 'Nessun tetto: il turno va avanti finché non ha finito.'}</small>
+        </label>
         <label className="check"><input type="checkbox" checked={confirmSpend} onChange={(e) => setConfirmSpend(e.target.checked)} /> Chiedimi conferma prima di ogni chiamata che spende crediti</label>
         <small className="faint mono">Progetti in {settings.projectsDir}</small>
         <div className="modal-actions"><button className="ghost" onClick={onClose}>Annulla</button><button className="primary" onClick={save}>Salva</button></div>

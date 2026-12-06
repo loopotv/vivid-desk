@@ -6,6 +6,7 @@ import { applyLayout, moveInto, promote } from './layout';
 import { runLocalTool } from './local-tools';
 import { advisorBrief, closeTurn, fitTurn, mcpToolNames, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
 import { systemPrompt } from './prompt';
+import { turnBudget } from './turn-budget';
 import { vividStdio } from './agent';
 
 /**
@@ -112,6 +113,20 @@ export async function smoke(win: BrowserWindow, shot: string) {
     if (imgs.join('') !== 'BC' || !text.endsWith('quale scatto?') || text.length > 62_000 || !text.includes('read_file')) throw new Error(`imgs=${imgs} len=${text.length}`);
     if (!systemPrompt('vivid', true).includes('vivid_ask_advisor') || systemPrompt('vivid', false).includes('vivid_ask_advisor')) throw new Error('prompt');
     return `${text.length} caratteri + ${imgs.length} foto`;
+  });
+  // Credit cap: asks once past the cap; yes grants another cap, no stops without asking again.
+  await check('turn-budget', async () => {
+    let bal = 100; const asked: string[] = []; let answer = true;
+    const n = () => asked.length;
+    const b = turnBudget(20, async (_t, _i, reason) => { asked.push(reason); return answer; }, async () => bal);
+    bal = 85; if (!(await b.check()) || n()) throw new Error('asked under the cap');
+    bal = 79; if (!(await b.check()) || n() !== 1) throw new Error('no ask past the cap');
+    bal = 70; if (!(await b.check()) || n() !== 1) throw new Error('asked again inside the new cap');
+    bal = 58; answer = false; if ((await b.check()) || n() !== 2) throw new Error('did not stop');
+    bal = 50; if ((await b.check()) || n() !== 2 || !b.stopped) throw new Error('asked after a no');
+    const off = turnBudget(0, async () => { throw new Error('asked with cap 0'); }, async () => 0);
+    if (!(await off.check())) throw new Error('cap 0 blocked');
+    return asked.join(' | ');
   });
   writeFileSync(join(dir, 'sposta-me.txt'), 'x');
   // Listing tools needs no account, but vivid-mcp refuses to start without a key (CI has none).

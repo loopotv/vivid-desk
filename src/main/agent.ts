@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { CAP_DENIED, turnBudget, vividBalance, type TurnBudget } from './turn-budget';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -32,6 +33,11 @@ const FREE = new Set([
   'vivid_render_project', 'vivid_render_status', 'vivid_music_status', 'vivid_product_sheet', 'vivid_record_ui', 'vivid_buy_credits',
 ]);
 const bare = (tool: string) => tool.replace(/^mcp__vivid__/, '');
+/** Calls that cost credits and count against the per-turn cap (the advisor is a model call). */
+const spends = (tool: string) => {
+  const name = bare(tool);
+  return name.startsWith('vivid_') && !FREE.has(name) && !['vivid_guide', 'vivid_wait_jobs', 'vivid_tool_schema'].includes(name);
+};
 const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'read_file', 'list_files', 'search_files', 'vivid_tool_schema', 'vivid_guide', 'vivid_wait_jobs', 'vivid_ask_advisor']);
 const FILE_WRITE = new Set(['Write', 'Edit', 'NotebookEdit', 'write_file', 'edit_file']);
 const SHELL = new Set(['Bash', 'run_command']);
@@ -186,15 +192,17 @@ export async function send(project: Project, text: string, attachments: string[]
     return ok;
   };
   const startedAt = Date.now();
+  const budget = turnBudget(settings.turnCreditCap, ask, () => vividBalance(settings.apiUrl, getVividKey()));
 
   if (engine === 'vivid') {
-    await runVivid(project, prompt, attachments, { run, push, emit, ask, dir, startedAt });
+    await runVivid(project, prompt, attachments, { run, push, emit, ask, dir, startedAt, budget });
     return;
   }
 
   const canUseTool: CanUseTool = async (toolName, input) => {
     const reason = approvalReason(toolName, input, dir);
     if (reason === 'deny') return { behavior: 'deny', message: 'In VIVID Desk ci sono solo i tool VIVID, i file della cartella e il terminale.' };
+    if (spends(toolName) && !(await budget.check())) return { behavior: 'deny', message: `${CAP_DENIED} Chiudi il turno dicendo cosa resta da fare.` };
     if (reason === null || (await ask(toolName, input, reason))) return { behavior: 'allow', updatedInput: input };
     return { behavior: 'deny', message: "L'utente non ha approvato questa chiamata. Non riprovarla: chiedi cosa cambiare." };
   };
@@ -337,7 +345,7 @@ function finishTool(project: Project, push: (i: ChatItem) => void, item: ToolIte
 interface TurnCtx {
   run: Running; push: (i: ChatItem) => void; emit: (e: AgentEvent) => void;
   ask: (tool: string, input: unknown, reason: string) => Promise<boolean>;
-  dir: string; startedAt: number;
+  dir: string; startedAt: number; budget: TurnBudget;
 }
 
 /** One turn on a VIVID model (credits), with the app's own tool loop. */
@@ -365,6 +373,7 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
       onToolStart: (id, name, input) => { const it: ToolItem = { kind: 'tool', id, name, input, status: 'running' }; tools.set(id, it); c.push(it); },
       onToolEnd: (id, _name, status, out) => { const it = tools.get(id); if (it) finishTool(project, c.push, it, status, out); },
       onHistory: (h) => { partial = h; },
+      budget: (tool) => (tool === undefined || spends(tool) ? c.budget.check() : Promise.resolve(true)),
       onCompact: () => c.push({ kind: 'text', id: randomUUID(), text: '_(Ho riassunto i turni più vecchi per tenere basso il costo: il lavoro e i file restano.)_' }),
       onStep: (cr, m) => {
         credits += cr; if (m !== advisor) usedModel = m;
