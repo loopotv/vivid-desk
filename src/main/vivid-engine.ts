@@ -112,34 +112,53 @@ function slim(history: ChatMessage[]): ChatMessage[] {
 }
 
 /**
- * A photo is paid on every request it rides on, and a base64 JPEG of 100k characters was
- * billed like ~30k tokens of text (Red-Skel, 04/12: five photos = ~170k tokens on every step).
- * So an image travels ONCE: on the first request after it entered the history. From the step
- * after, it is a note (the model was told to write what matters right away and can read the
- * file again). The newest images still have to fit IMAGE_CHARS: /api/ai/chat refuses
- * requests over 900k characters.
+ * Inside one turn the model can read many photos (read_file, attachments): each is a base64
+ * JPEG of 100–250k characters (but only ~1k tokens), and /api/ai/chat refuses requests over
+ * 900k characters. Before every call the newest images stay whole up to IMAGE_CHARS, older
+ * ones become a note (the model can read the file again).
+ *
+ * What made steps expensive (progetto-04-dic-3, 04/12: ~190k input tokens, ~23 credits a
+ * step) was text: two vivid_tool_schema results of 40k characters and timeline JSON of 5–9k
+ * per edit, all carried to the end of a 50-step turn. So inside the turn too, a tool result
+ * older than the last KEEP_STEPS model steps shrinks to its head, and a vivid_tool_schema
+ * result shrinks as soon as it has been read: from then on the full schema travels in the
+ * tool list anyway.
  */
 const IMAGE_CHARS = 600_000;
 const REQUEST_CHARS = 800_000;
-const SEEN_NOTE = "[immagine già vista in un passaggio precedente: usa quello che ne hai scritto; rileggila con read_file solo se ti serve un dettaglio]";
+const KEEP_STEPS = 3;
+const TURN_TOOL_CHARS = 2000;
 export function fitTurn(history: ChatMessage[]): ChatMessage[] {
   let budget = IMAGE_CHARS;
-  let lastAssistant = -1;
-  for (let i = history.length - 1; i >= 0; i--) if (history[i].role === 'assistant') { lastAssistant = i; break; }
   const out = [...history];
   for (let i = out.length - 1; i >= 0; i--) {
     const m = out[i];
     if (!Array.isArray(m.content) || !m.content.some((p) => p.type === 'image_url')) continue;
-    const seen = i < lastAssistant;
     out[i] = {
       ...m,
       content: [...m.content].reverse().map((p) => {
         if (p.type !== 'image_url') return p;
-        if (!seen && p.image_url.url.length <= budget) { budget -= p.image_url.url.length; return p; }
-        if (!seen) budget = 0;
-        return { type: 'text' as const, text: SEEN_NOTE };
+        if (p.image_url.url.length <= budget) { budget -= p.image_url.url.length; return p; }
+        budget = 0;
+        return { type: 'text' as const, text: '[immagine già vista più sopra: usa quello che ne hai scritto; rileggila con read_file solo se ti serve un dettaglio]' };
       }).reverse(),
     };
+  }
+  const nameOf = new Map<string, string>();
+  for (const m of out) for (const c of m.toolCalls ?? []) nameOf.set(c.id, c.name);
+  const steps = out.map((m, i) => (m.role === 'assistant' ? i : -1)).filter((i) => i >= 0);
+  const lastStep = steps.at(-1) ?? -1;
+  const keepFrom = steps.length > KEEP_STEPS ? steps[steps.length - KEEP_STEPS] : 0;
+  for (let i = 0; i < out.length; i++) {
+    const m = out[i];
+    if (m.role !== 'tool' || typeof m.content !== 'string') continue;
+    const name = nameOf.get(m.toolCallId ?? '') ?? '';
+    if (name === 'vivid_tool_schema' && i < lastStep && m.content.length > 300 && !m.content.startsWith('Tool sconosciuto')) {
+      const tool = m.content.match(/"name":"([^"]+)"/)?.[1] ?? 'il tool';
+      out[i] = { ...m, content: `Schema di ${tool} letto: da qui in poi la descrizione completa e i parametri sono nella lista dei tool.` };
+    } else if (i < keepFrom && m.content.length > TURN_TOOL_CHARS) {
+      out[i] = { ...m, content: `${m.content.slice(0, OLD_TOOL_CHARS)}\n… (risultato accorciato: richiama il tool se ti serve tutto)` };
+    }
   }
   if (JSON.stringify(out).length <= REQUEST_CHARS) return out;
   return out.map((m, i) => (i < out.length - 2 && m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_TOOL_CHARS ? { ...m, content: `${m.content.slice(0, OLD_TOOL_CHARS)}\n… (accorciato)` } : m));
