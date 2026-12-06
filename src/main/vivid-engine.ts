@@ -71,6 +71,18 @@ function toolDefs(tools: McpTool[], loaded: Set<string>): ToolDef[] {
       parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
     },
     {
+      name: 'vivid_wait_jobs',
+      description: 'Wait until VIVID jobs finish, then return their final status (free). Pass every jobId you started (vivid_job_status ids) and/or renderJobIds (vivid_render_project). The app polls for you: call this ONCE after starting the jobs instead of calling vivid_job_status again and again.',
+      parameters: {
+        type: 'object',
+        properties: {
+          jobIds: { type: 'array', items: { type: 'string' } },
+          renderJobIds: { type: 'array', items: { type: 'string' } },
+          maxMinutes: { type: 'number', description: 'Give up after this many minutes (default 10, max 20) and return the current status.' },
+        },
+      },
+    },
+    {
       name: 'vivid_guide',
       description: `How-to guide of the VIVID skill for one area (free): ${GUIDES.join(', ')}.`,
       parameters: { type: 'object', properties: { topic: { type: 'string', enum: [...GUIDES] } }, required: ['topic'] },
@@ -100,26 +112,32 @@ function slim(history: ChatMessage[]): ChatMessage[] {
 }
 
 /**
- * Inside one turn the model can read many photos (read_file, attachments): each is a base64
- * JPEG of 100–250k characters, and /api/ai/chat refuses requests over 900k. Before every call
- * the newest images stay whole up to IMAGE_CHARS, older ones become a note (the model can
- * read the file again), then long tool output shrinks if the request is still too big.
+ * A photo is paid on every request it rides on, and a base64 JPEG of 100k characters was
+ * billed like ~30k tokens of text (Red-Skel, 04/12: five photos = ~170k tokens on every step).
+ * So an image travels ONCE: on the first request after it entered the history. From the step
+ * after, it is a note (the model was told to write what matters right away and can read the
+ * file again). The newest images still have to fit IMAGE_CHARS: /api/ai/chat refuses
+ * requests over 900k characters.
  */
 const IMAGE_CHARS = 600_000;
 const REQUEST_CHARS = 800_000;
+const SEEN_NOTE = "[immagine già vista in un passaggio precedente: usa quello che ne hai scritto; rileggila con read_file solo se ti serve un dettaglio]";
 export function fitTurn(history: ChatMessage[]): ChatMessage[] {
   let budget = IMAGE_CHARS;
+  let lastAssistant = -1;
+  for (let i = history.length - 1; i >= 0; i--) if (history[i].role === 'assistant') { lastAssistant = i; break; }
   const out = [...history];
   for (let i = out.length - 1; i >= 0; i--) {
     const m = out[i];
     if (!Array.isArray(m.content) || !m.content.some((p) => p.type === 'image_url')) continue;
+    const seen = i < lastAssistant;
     out[i] = {
       ...m,
       content: [...m.content].reverse().map((p) => {
         if (p.type !== 'image_url') return p;
-        if (p.image_url.url.length <= budget) { budget -= p.image_url.url.length; return p; }
-        budget = 0;
-        return { type: 'text' as const, text: '[immagine già vista più sopra: usa quello che ne hai scritto; rileggila con read_file solo se ti serve un dettaglio]' };
+        if (!seen && p.image_url.url.length <= budget) { budget -= p.image_url.url.length; return p; }
+        if (!seen) budget = 0;
+        return { type: 'text' as const, text: SEEN_NOTE };
       }).reverse(),
     };
   }
@@ -191,6 +209,45 @@ export async function compactHistory(history: ChatMessage[], call: (messages: Ch
     history = history.slice(cut);
   }
   return { history, credits: 0, summarized: false };
+}
+
+/* ---------- waiting for jobs without spending a model step per poll ---------- */
+
+const DONE = /"status"\s*:\s*"(completed|failed|cancell?ed|error|succeeded)"/i;
+const POLL_MS = 8_000;
+
+/**
+ * Every poll the model makes is a full request (system + history), so polling a video for
+ * five minutes cost dozens of steps. Here the app polls the status tools itself and the
+ * model gets one result when everything is done (or the time is up).
+ */
+export async function waitJobs(
+  status: (tool: string, args: Record<string, unknown>) => Promise<string>,
+  args: Record<string, unknown>, signal: AbortSignal, pollMs = POLL_MS,
+): Promise<string> {
+  const ids = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0) : []);
+  const pending = [
+    ...ids(args.jobIds).map((id) => ({ key: id, tool: 'vivid_job_status', args: { jobId: id } })),
+    ...ids(args.renderJobIds).map((id) => ({ key: id, tool: 'vivid_render_status', args: { renderJobId: id } })),
+  ];
+  if (!pending.length) return 'Nessun id: passa jobIds e/o renderJobIds.';
+  const minutes = Math.min(Math.max(Number(args.maxMinutes) || 10, 1), 20);
+  const until = Date.now() + minutes * 60_000;
+  const last = new Map<string, string>();
+  let open = pending;
+  for (;;) {
+    for (const j of open) {
+      try { last.set(j.key, await status(j.tool, j.args)); } catch (e) { last.set(j.key, `errore nel controllo: ${e instanceof Error ? e.message : String(e)}`); }
+    }
+    open = open.filter((j) => !DONE.test(last.get(j.key) ?? ''));
+    if (!open.length || Date.now() + pollMs > until) break;
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(resolve, pollMs);
+      signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('Interrotto.')); }, { once: true });
+    });
+  }
+  const head = open.length ? `Dopo ${minutes} minuti ${open.length} job non sono ancora finiti (${open.map((j) => j.key).join(', ')}): richiama vivid_wait_jobs più tardi.` : 'Tutti i job sono finiti.';
+  return `${head}\n\n${pending.map((j) => `${j.key}:\n${last.get(j.key) ?? ''}`).join('\n\n')}`;
 }
 
 /* ---------- the loop ---------- */
@@ -273,6 +330,12 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
         const g = readGuide(String(args.topic ?? ''));
         out = g ?? `Guida sconosciuta: ${String(args.topic)}. Disponibili: ${GUIDES.join(', ')}`;
         isError = !g;
+      } else if (call.name === 'vivid_wait_jobs') {
+        const status = async (tool: string, a: Record<string, unknown>) => {
+          const r = await client.callTool({ name: tool, arguments: a }, undefined, { signal: ctx.signal, timeout: 2 * 60_000 });
+          return ((r.content ?? []) as Array<{ type: string; text?: string }>).map((p) => (p.type === 'text' ? p.text ?? '' : '')).join('\n');
+        };
+        try { out = await waitJobs(status, args, ctx.signal); isError = false; } catch (e) { out = e instanceof Error ? e.message : String(e); isError = true; }
       } else if (call.name === 'vivid_tool_schema') {
         const t = full.get(String(args.name ?? ''));
         out = t ? JSON.stringify({ name: t.name, description: t.description, inputSchema: t.inputSchema }) : `Tool sconosciuto: ${String(args.name)}`;

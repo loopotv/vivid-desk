@@ -8,7 +8,7 @@ const REVEAL = desk.platform === 'win32' ? 'Esplora risorse' : desk.platform ===
 
 const TOOL_LABEL: Record<string, string> = {
   vivid_generate_image: 'Genera immagine', vivid_generate_video: 'Genera video', vivid_generate_music: 'Genera musica',
-  vivid_generate_voice: 'Genera voce', vivid_job_status: 'Stato job', vivid_list_models: 'Modelli', vivid_whoami: 'Account',
+  vivid_generate_voice: 'Genera voce', vivid_job_status: 'Stato job', vivid_wait_jobs: 'Attendo i job', vivid_list_models: 'Modelli', vivid_whoami: 'Account',
   vivid_upload_file: 'Carica file', vivid_list_assets: 'Galleria', vivid_get_asset: 'Asset', vivid_retouch: 'Ritocco',
   vivid_upscale_image: 'Upscale immagine', vivid_upscale_video: 'Upscale video', vivid_transcribe: 'Trascrizione',
   vivid_edit_timeline: 'Modifica timeline', vivid_create_editor_project: 'Nuovo montaggio', vivid_render_project: 'Render',

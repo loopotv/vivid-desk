@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createProject, projectDir } from './projects';
 import { applyLayout, moveInto, promote } from './layout';
 import { runLocalTool } from './local-tools';
-import { closeTurn, fitTurn, mcpToolNames, type ChatMessage } from './vivid-engine';
+import { closeTurn, fitTurn, mcpToolNames, waitJobs, type ChatMessage } from './vivid-engine';
 import { vividStdio } from './agent';
 
 /**
@@ -56,22 +56,40 @@ export async function smoke(win: BrowserWindow, shot: string) {
     if (!throws(() => moveInto(p, dir, img, app.getPath('temp')))) return false;
     return 'into itself and outside refused';
   });
-  // The Red-Skel turn (04/12): five photos read with read_file plus long tool output went past
-  // the 900k characters /api/ai/chat accepts. fitTurn must bring it under, keeping the newest photo.
+  // The Red-Skel turn (04/12): five photos rode on every step (~170k tokens each). A photo
+  // travels once: only the one added after the last model reply stays whole.
   await check('fit turn', () => {
     const photo = (n: number): ChatMessage => ({ role: 'user', content: [{ type: 'text', text: `(immagine letta con read_file: st_${n}.jpg)` }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${String(n % 10).repeat(190_000)}` } }] });
     const h: ChatMessage[] = [{ role: 'user', content: 'fai un video' }];
     for (let i = 0; i < 5; i++) h.push({ role: 'assistant', content: '', toolCalls: [{ id: `c${i}`, name: 'read_file', arguments: {} }] }, { role: 'tool', toolCallId: `c${i}`, content: 'ok' }, photo(i));
     for (let i = 0; i < 6; i++) h.push({ role: 'assistant', content: '', toolCalls: [{ id: `t${i}`, name: 'vivid_list_models', arguments: {} }] }, { role: 'tool', toolCallId: `t${i}`, content: 'x'.repeat(20_000) });
+    h.push({ role: 'assistant', content: '', toolCalls: [{ id: 'c5', name: 'read_file', arguments: {} }] }, { role: 'tool', toolCallId: 'c5', content: 'ok' }, photo(5));
     const before = JSON.stringify(h).length;
     const after = fitTurn(h);
     const size = JSON.stringify(after).length;
-    const newest = JSON.stringify(after).includes('4'.repeat(190_000));
+    const json = JSON.stringify(after);
+    const fresh = json.includes('5'.repeat(190_000));
+    const old = [0, 1, 2, 3, 4].some((n) => json.includes(String(n).repeat(190_000)));
     // Stopped while vivid_generate_video waited for "Procedi": the call must get a result.
     const closed = closeTurn([...after, { role: 'assistant', content: '', toolCalls: [{ id: 'v1', name: 'vivid_generate_video', arguments: {} }] }], 'Errore: prova');
     const answered = closed.some((m) => m.role === 'tool' && m.toolCallId === 'v1');
-    if (before < 900_000 || size > 750_000 || !newest || !answered || closed.at(-1)?.role !== 'assistant') throw new Error(`before=${before} after=${size} newest=${newest}`);
+    if (size > 400_000 || !fresh || old || !answered || closed.at(-1)?.role !== 'assistant') throw new Error(`before=${before} after=${size} fresh=${fresh} old=${old}`);
     return `${before} → ${size} caratteri`;
+  });
+  // vivid_wait_jobs polls the status tools itself and answers once, when every job is done.
+  await check('wait jobs', async () => {
+    const seen: Record<string, number> = {};
+    const status = async (tool: string, a: Record<string, unknown>) => {
+      const id = String(a.jobId ?? a.renderJobId); seen[id] = (seen[id] ?? 0) + 1;
+      const done = tool === 'vivid_render_status' ? seen[id] >= 2 : seen[id] >= 3;
+      return JSON.stringify({ id, status: done ? (id === 'b' ? 'failed' : 'completed') : 'processing' });
+    };
+    const out = await waitJobs(status, { jobIds: ['a', 'b'], renderJobIds: ['r'] }, new AbortController().signal, 10);
+    if (!out.startsWith('Tutti i job sono finiti') || seen.a !== 3 || seen.r !== 2 || !out.includes('"failed"')) throw new Error(out.slice(0, 200));
+    const ac = new AbortController(); setTimeout(() => ac.abort(), 30);
+    const stopped = await waitJobs(async () => '{"status":"processing"}', { jobIds: ['x'] }, ac.signal, 1000).then(() => false, () => true);
+    if (!stopped) throw new Error('non si ferma con Interrompi');
+    return `3 job, ${seen.a + seen.b + seen.r} controlli, 0 passaggi del modello`;
   });
   writeFileSync(join(dir, 'sposta-me.txt'), 'x');
   // Listing tools needs no account, but vivid-mcp refuses to start without a key (CI has none).

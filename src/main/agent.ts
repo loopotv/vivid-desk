@@ -32,7 +32,7 @@ const FREE = new Set([
   'vivid_render_project', 'vivid_render_status', 'vivid_music_status', 'vivid_product_sheet', 'vivid_record_ui', 'vivid_buy_credits',
 ]);
 const bare = (tool: string) => tool.replace(/^mcp__vivid__/, '');
-const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'read_file', 'list_files', 'search_files', 'vivid_tool_schema', 'vivid_guide']);
+const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'read_file', 'list_files', 'search_files', 'vivid_tool_schema', 'vivid_guide', 'vivid_wait_jobs']);
 const FILE_WRITE = new Set(['Write', 'Edit', 'NotebookEdit', 'write_file', 'edit_file']);
 const SHELL = new Set(['Bash', 'run_command']);
 
