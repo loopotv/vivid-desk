@@ -51,6 +51,20 @@ Developer notes (Italian): [docs/SVILUPPO.md](docs/SVILUPPO.md).
 Installers for Apple silicon Macs (`.dmg`) and Windows x64 (`.exe`) are on the [Releases](https://github.com/loopotv/vivid-desk/releases) page. Early builds are not signed yet:
 
 - **macOS** blocks the app the first time: open System Settings → Privacy & Security and click **Open Anyway**.
+- **macOS says the app "is damaged and can't be opened"**: the download is fine, macOS quarantines unsigned apps. Open the `.dmg`, drag VIVID Desk into Applications, then in Terminal:
+
+  ```bash
+  xattr -cr "/Applications/VIVID Desk.app"
+  ```
+
+  If it still does not open, sign it locally (ad hoc, no certificate) and launch it:
+
+  ```bash
+  codesign --force --deep --sign - "/Applications/VIVID Desk.app"
+  open "/Applications/VIVID Desk.app"
+  ```
+
+  Repeat after every update: each new download is quarantined again.
 - **Windows** shows "Windows protected your PC": click **More info** → **Run anyway**.
 
 On Windows the Claude engine needs [Git for Windows](https://git-scm.com/download/win) for its shell tool; the VIVID engine uses PowerShell and needs nothing else.
