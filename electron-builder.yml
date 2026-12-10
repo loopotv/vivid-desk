@@ -16,7 +16,12 @@ extraResources:
     to: skill
   - from: resources/templates
     to: templates
+  - from: resources/hyperframes
+    to: hyperframes
 mac:
+  # Icon Composer icon (macOS 26+: Assets.car, no grey frame); electron-builder also derives the
+  # legacy icon.icns from it. Compiling needs actool from Xcode 26 (CI selects it).
+  icon: build/icon.icon
   category: public.app-category.graphics-design
   target:
     - target: dmg

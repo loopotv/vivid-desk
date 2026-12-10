@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Icon Composer layer (build/icon.icon): the iridescent V on a transparent 1024 canvas, same proportions as icon.svg. -->
+  <defs>
+    <linearGradient id="iris" x1="14%" y1="4%" x2="86%" y2="96%">
+      <stop offset="0.18" stop-color="#ffffff"/>
+      <stop offset="0.37" stop-color="#9be8ff"/>
+      <stop offset="0.54" stop-color="#d8b4fe"/>
+      <stop offset="0.71" stop-color="#ffd1e8"/>
+      <stop offset="0.86" stop-color="#ffffff"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(512 512) scale(9.2) translate(-50 -50)">
+    <path d="M40.72 78.0 17.04 22.0H37.36L56.64 69.28H44.56L64.4 22.0H82.96L59.28 78.0Z" fill="url(#iris)"/>
+  </g>
+</svg>

@@ -22,6 +22,7 @@ export function deskServer(dir: string, signal: AbortSignal) {
       tool('timeline_create', desc('timeline_create'), { name: z.string(), preset: z.string().optional(), media, commands }, (a) => run('timeline_create', a)),
       tool('timeline_edit', desc('timeline_edit'), { project: z.string(), media, commands }, (a) => run('timeline_edit', a)),
       tool('timeline_render', desc('timeline_render'), { project: z.string(), output: z.string().optional() }, (a) => run('timeline_render', a)),
+      tool('graphic_render', desc('graphic_render'), { composition: z.string(), project: z.string().optional(), startMs: z.number().optional(), trackId: z.string().optional(), output: z.string().optional() }, (a) => run('graphic_render', a)),
     ],
   });
 }

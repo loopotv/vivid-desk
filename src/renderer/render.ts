@@ -1,6 +1,7 @@
 // Hidden window that renders a timeline to MP4, offline: the vividai.tv editor's own
 // renderer (vivid-render) drawing local files through vdesk-file://, encoded with WebCodecs.
-import { analyzeAudioUrl, projectRenderOptions, renderVideoWithSubtitles } from 'vivid-render';
+import { analyzeAudioUrl, packFrame, projectRenderOptions, renderVideoWithSubtitles, type AlphaPacking } from 'vivid-render';
+import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { fileUrl } from './util';
 
 export interface Probe { path: string; mediaType: 'video' | 'image' | 'audio'; durationMs: number; width?: number; height?: number; error?: string }
@@ -10,6 +11,9 @@ declare global {
     vdeskRender: (project: unknown) => Promise<{ durationMs: number; width: number; height: number }>;
     vdeskProbe: (paths: string[]) => Promise<Probe[]>;
     vdeskAnalyze: (path: string, name: string, maxSeconds?: number) => Promise<unknown>;
+    vdeskSample: (path: string, timeS: number, points: Array<[number, number]>) => Promise<number[][]>;
+    vdeskAlphaBackend: () => 'webgl' | 'cpu';
+    vdeskPackGraphic: (job: { width: number; height: number; fps: number; frames: number; packing: AlphaPacking }) => Promise<void>;
   }
 }
 
@@ -62,3 +66,54 @@ window.vdeskRender = async (project) => {
 
 /** Tempo + peaks of a local music/voice file, same DSP as the VIVID server (for CUT_TO_BEAT). */
 window.vdeskAnalyze = (path, name, maxSeconds) => analyzeAudioUrl(fileUrl(path), { name, maxSeconds });
+
+/**
+ * A HyperFrames graphic → alpha-packed MP4 (colour + matte side by side, H.264): the main
+ * process steps the composition and hands over each frame; WebCodecs cannot encode alpha.
+ */
+window.vdeskPackGraphic = async ({ width, height, fps, frames, packing }) => {
+  const cw = packing === 'right' ? width * 2 : width;
+  const ch = packing === 'right' ? height : height * 2;
+  const bitrate = Math.round(cw * ch * fps * 0.12);
+  let config: VideoEncoderConfig | null = null;
+  for (const codec of ['avc1.640033', 'avc1.4d0033', 'avc1.640034']) {
+    const c: VideoEncoderConfig = { codec, width: cw, height: ch, bitrate, framerate: fps, avc: { format: 'avc' } };
+    if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; }
+  }
+  if (!config) throw new Error(`Questo computer non codifica H.264 a ${cw}×${ch}.`);
+  const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: cw, height: ch, frameRate: fps }, fastStart: 'in-memory' });
+  let failure: Error | null = null;
+  const encoder = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => { failure = e; } });
+  encoder.configure(config);
+  for (let i = 0; i < frames; i++) {
+    if (failure) throw failure;
+    const bgra = await window.desk.render.graphicFrame(i);
+    const rgba = packFrame(bgra, width, height, packing);
+    const frame = new VideoFrame(rgba, { format: 'RGBA', codedWidth: cw, codedHeight: ch, timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
+    encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+    frame.close();
+    while (encoder.encodeQueueSize > 4) await new Promise((r) => setTimeout(r, 5));
+  }
+  await encoder.flush();
+  if (failure) throw failure;
+  muxer.finalize();
+  await window.desk.render.graphicSave(new Uint8Array(muxer.target.buffer));
+};
+
+/** RGB of a few pixels of a local video at one instant (smoke test: what the render really drew). */
+// WebGL is what vivid-render unpacks alpha-packed overlays with (diagnostics)
+window.vdeskAlphaBackend = () => (new OffscreenCanvas(2, 2).getContext('webgl') ? 'webgl' : 'cpu');
+
+window.vdeskSample = (path, timeS, points) => new Promise((done, fail) => {
+  const v = document.createElement('video');
+  v.muted = true;
+  v.onerror = () => fail(new Error('video non leggibile'));
+  v.onloadeddata = () => { v.currentTime = timeS; };
+  v.onseeked = () => {
+    const c = new OffscreenCanvas(v.videoWidth, v.videoHeight);
+    const g = c.getContext('2d')!;
+    g.drawImage(v, 0, 0);
+    done(points.map(([x, y]) => Array.from(g.getImageData(x, y, 1, 1).data.slice(0, 3))));
+  };
+  v.src = fileUrl(path);
+});
