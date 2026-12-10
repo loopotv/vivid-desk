@@ -1,5 +1,6 @@
 // Renders a timeline project (vivid-editor-core ProjectFile v2) to MP4 on this computer, offline:
 // a hidden window runs vivid-render, the vividai.tv editor's own renderer, on local files.
+import type { BeatAnalysis } from 'vivid-editor-core/types/beat';
 import { BrowserWindow, ipcMain } from 'electron';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -49,6 +50,13 @@ export async function probeMedia(paths: string[]): Promise<Probe[]> {
   if (!paths.length) return [];
   const w = await renderWindow();
   try { return await w.webContents.executeJavaScript(`window.vdeskProbe(${JSON.stringify(paths)})`) as Probe[]; }
+  finally { if (!w.isDestroyed()) w.destroy(); }
+}
+
+/** Beat grid + transient peaks of a local audio file, computed offline in the render window. */
+export async function analyzeAudio(path: string, name: string, maxSeconds?: number): Promise<BeatAnalysis> {
+  const w = await renderWindow();
+  try { return await w.webContents.executeJavaScript(`window.vdeskAnalyze(${JSON.stringify(path)}, ${JSON.stringify(name)}, ${maxSeconds ?? 'undefined'})`) as BeatAnalysis; }
   finally { if (!w.isDestroyed()) w.destroy(); }
 }
 

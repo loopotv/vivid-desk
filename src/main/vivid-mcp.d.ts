@@ -9,4 +9,5 @@ declare module 'vivid-mcp/dist/editor.js' {
   export function presetFor(id?: string): CanvasPreset | undefined;
   export function summarize(state: EditorState, extra?: Record<string, unknown>): Record<string, unknown>;
   export function subtitlesOf(editor: HeadlessEditor): Record<string, unknown> | undefined;
+  export function analysisSecondsFor(state: Pick<EditorState, 'timelineClips'>, assetId: string): number | undefined;
 }

@@ -7,8 +7,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { emptyProjectFile, openHeadlessProject, type AssetClip, type HeadlessEditor } from 'vivid-editor-core';
 import { parseCommands } from 'vivid-mcp/dist/commands-schema.js';
-import { presetFor, subtitlesOf, summarize } from 'vivid-mcp/dist/editor.js';
-import { probeMedia, renderTimeline } from './render-timeline';
+import { analysisSecondsFor, presetFor, subtitlesOf, summarize } from 'vivid-mcp/dist/editor.js';
+import { analyzeAudio, probeMedia, renderTimeline } from './render-timeline';
 import type { LocalResult, LocalToolDef } from './local-tools';
 
 const MEDIA = { type: 'array', description: 'Local files to add to the project library: video, images, music/voice (mp3, wav, m4a). Paths relative to the project folder or absolute. ADD_CLIP refers to them by id (default: the file name).', items: { type: 'object', properties: { path: { type: 'string' }, id: { type: 'string' } }, required: ['path'] } };
@@ -22,7 +22,7 @@ export const TIMELINE_TOOLS: LocalToolDef[] = [
   },
   {
     name: 'timeline_edit',
-    description: 'Edit an offline timeline project (.vivid.json): add local files and/or apply editing commands (cut, trim, texts, transitions, looks, effects…). Without commands it returns the current timeline (clips, texts, ids). Costs no credits.',
+    description: 'Edit an offline timeline project (.vivid.json): add local files and/or apply editing commands (cut, trim, texts, transitions, looks, effects…). Without commands it returns the current timeline (clips, texts, ids). Cutting to the music works offline too: CUT_TO_BEAT { audioClipId, beatInterval, grid: "beats" (tempo grid) | "peaks" (the hits the ear hears) } analyses the track on this computer and the result reports its bpm. Costs no credits.',
     parameters: { type: 'object', properties: { project: { type: 'string', description: 'The .vivid.json file' }, media: MEDIA, commands: COMMANDS }, required: ['project'] },
   },
   {
@@ -61,7 +61,7 @@ async function addMedia(ed: HeadlessEditor, dir: string, media: unknown): Promis
   const missing = paths.filter((p) => !existsSync(p));
   if (missing.length) throw new Error(`File non trovati: ${missing.join(', ')}`);
   const probes = await probeMedia(paths);
-  const bad = probes.filter((p) => p.error || (p.mediaType !== 'image' && !p.durationMs));
+  const bad = probes.filter((p) => p.error || (p.mediaType !== 'image' && !(p.durationMs > 0 && Number.isFinite(p.durationMs))));
   if (bad.length) throw new Error(`Non riesco a leggere: ${bad.map((b) => b.path).join(', ')} (formati: mp4/mov/webm, jpg/png/webp/gif, mp3/wav/m4a)`);
   const state = ed.store.getState();
   const taken = new Set(state.assetLibrary.map((a) => a.id));
@@ -78,12 +78,35 @@ async function addMedia(ed: HeadlessEditor, dir: string, media: unknown): Promis
   return ids;
 }
 
-function apply(ed: HeadlessEditor, commands: unknown) {
+/**
+ * Beat grid + peaks for every audio file of the library that has none yet, computed on this
+ * computer with the same DSP as the server's /api/ai/audio-analysis. Analyses are kept in the
+ * store only (as in the browser), so each CUT_TO_BEAT batch analyses again: ~0.1 s per minute.
+ */
+async function ensureBeats(ed: HeadlessEditor, dir: string): Promise<Array<Record<string, unknown>>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const a of ed.store.getState().assetLibrary) {
+    if (a.mediaType !== 'audio' || typeof ed.store.getState().audioBeatsByAssetId[a.id] === 'object') continue;
+    if (!a.localPath) { out.push({ assetId: a.id, error: 'not a local file' }); continue; }
+    const seconds = analysisSecondsFor(ed.store.getState(), a.id);
+    try {
+      const b = await analyzeAudio(abs(dir, a.localPath), a.name, seconds ? seconds : undefined);
+      ed.store.getState().setAudioBeatsStatus(a.id, b);
+      out.push({ assetId: a.id, bpm: b.bpm, firstBeatMs: b.firstBeatMs, beats: b.beats.length, peaks: b.peaks?.length ?? 0 });
+    } catch (e) {
+      ed.store.getState().setAudioBeatsStatus(a.id, 'failed');
+      out.push({ assetId: a.id, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return out;
+}
+
+async function apply(ed: HeadlessEditor, dir: string, commands: unknown) {
   if (!Array.isArray(commands) || !commands.length) return undefined;
   const parsed = parseCommands(commands);
-  if (parsed.some((c) => c.type === 'CUT_TO_BEAT')) throw new Error('CUT_TO_BEAT non è ancora disponibile offline: taglia con UPDATE_CLIP / SPLIT_CLIP sui tempi che vuoi.');
+  const audioAnalysis = parsed.some((c) => c.type === 'CUT_TO_BEAT') ? await ensureBeats(ed, dir) : [];
   const r = ed.apply(parsed);
-  return { applied: r.applied, errors: r.errors, ...(r.warnings.length ? { warnings: r.warnings } : {}), created: r.created };
+  return { applied: r.applied, errors: r.errors, ...(r.warnings.length ? { warnings: r.warnings } : {}), created: r.created, ...(audioAnalysis.length ? { audioAnalysis } : {}) };
 }
 
 const result = (file: string, dir: string, ed: HeadlessEditor, extra: Record<string, unknown> = {}): LocalResult => ({
@@ -98,7 +121,7 @@ export async function runTimelineTool(name: string, dir: string, args: Record<st
       if (existsSync(file)) return { text: `Esiste già ${relative(dir, file)}: usa timeline_edit su quel file o scegli un altro nome.`, isError: true };
       const ed = openHeadlessProject(emptyProjectFile(label, presetFor(String(args.preset ?? 'portrait-fhd'))), { resolveUrl: () => null, resolveLocal: (p) => p });
       const imported = await addMedia(ed, dir, args.media);
-      const applied = apply(ed, args.commands);
+      const applied = await apply(ed, dir, args.commands);
       save(ed, file, dir);
       return result(file, dir, ed, { imported, ...applied });
     }
@@ -107,7 +130,7 @@ export async function runTimelineTool(name: string, dir: string, args: Record<st
       if (!existsSync(file)) return { text: `Progetto non trovato: ${String(args.project)}`, isError: true };
       const ed = open(file);
       const imported = await addMedia(ed, dir, args.media);
-      const applied = apply(ed, args.commands);
+      const applied = await apply(ed, dir, args.commands);
       if (imported.length || applied) save(ed, file, dir);
       return result(file, dir, ed, { ...(imported.length ? { imported } : {}), ...applied });
     }

@@ -220,6 +220,39 @@ export async function smoke(win: BrowserWindow, shot: string) {
     if (r.isError) throw new Error(r.text);
     return r.text.split('\n').slice(1).join(' ') + ' | ' + created.project;
   });
+  await check('cut to beat', async () => {
+    // 8 s click track at 120 BPM (a click every 500 ms), named without a BPM hint: the tempo must be detected.
+    const rate = 44_100, n = rate * 8, wav = Buffer.alloc(44 + n * 2);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36 + n * 2, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(n * 2, 40);
+    for (let t = 0; t < n; t += rate / 2) for (let i = 0; i < rate * 0.03 && t + i < n; i++) wav.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 1000 * i / rate) * Math.exp(-i / (rate * 0.008)) * 20000), 44 + (t + i) * 2);
+    writeFileSync(join(dir, '03-sorgenti', 'smoke click.wav'), wav);
+    const c = await runTimelineTool('timeline_create', dir, {
+      name: 'Prova beat', preset: 'square',
+      media: [{ path: '03-sorgenti/smoke render.png', id: 'a' }, { path: '03-sorgenti/smoke render.png', id: 'b' }, { path: '03-sorgenti/smoke click.wav', id: 'click' }],
+      commands: [{ type: 'ADD_CLIP', payload: { assetId: 'a' } }, { type: 'ADD_CLIP', payload: { assetId: 'b' } }, { type: 'ADD_CLIP', payload: { assetId: 'click' } }],
+    });
+    if (c.isError) throw new Error(c.text);
+    const created = JSON.parse(c.text) as { project: string; created: { clips: string[] } };
+    const audioClipId = created.created.clips[2];
+    const results: string[] = [];
+    for (const [grid, every] of [['beats', 2], ['peaks', 4]] as const) {
+      const e = await runTimelineTool('timeline_edit', dir, { project: created.project, commands: [{ type: 'CUT_TO_BEAT', payload: { audioClipId, beatInterval: every, syncClips: 'all', grid } }] });
+      const r = JSON.parse(e.text) as { errors?: string[]; audioAnalysis?: Array<{ bpm?: number; peaks?: number; error?: string }> };
+      if (e.isError || r.errors?.length) throw new Error(e.text.slice(0, 400));
+      const bpm = r.audioAnalysis?.[0]?.bpm ?? 0;
+      if (Math.abs(bpm - 120) > 2) throw new Error(`bpm ${bpm} invece di 120: ${JSON.stringify(r.audioAnalysis)}`);
+      const project = JSON.parse(readFileSync(join(dir, created.project), 'utf8')) as { timelineClips?: Array<{ startMs: number; mediaType: string }>; clips?: Array<{ startMs: number; mediaType: string }> };
+      const starts = (project.timelineClips ?? project.clips ?? []).filter((k) => k.mediaType === 'image').map((k) => k.startMs).sort((x, y) => x - y);
+      // Pictures start at 0, then one cut every `every` clicks (the grid's phase is the detector's choice).
+      const off = starts.slice(2).filter((ms, i) => Math.abs(ms - starts[i + 1] - every * 500) > 30);
+      if (starts.length < 3 || off.length) throw new Error(`${grid}: tagli ${starts.join(',')}`);
+      results.push(`${grid} ${bpm} bpm → tagli ${starts.join(',')}`);
+    }
+    const r = await runTimelineTool('timeline_render', dir, { project: created.project });
+    if (r.isError) throw new Error(r.text);
+    return results.join(' | ');
+  });
   await check('chat scroll', async () => {
     const r = await win.webContents.executeJavaScript(`(() => {
       const s = document.querySelector('.scroll'); if (!s) return 'FAIL no .scroll';

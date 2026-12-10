@@ -1,6 +1,6 @@
 // Hidden window that renders a timeline to MP4, offline: the vividai.tv editor's own
 // renderer (vivid-render) drawing local files through vdesk-file://, encoded with WebCodecs.
-import { projectRenderOptions, renderVideoWithSubtitles } from 'vivid-render';
+import { analyzeAudioUrl, projectRenderOptions, renderVideoWithSubtitles } from 'vivid-render';
 import { fileUrl } from './util';
 
 export interface Probe { path: string; mediaType: 'video' | 'image' | 'audio'; durationMs: number; width?: number; height?: number; error?: string }
@@ -9,6 +9,7 @@ declare global {
   interface Window {
     vdeskRender: (project: unknown) => Promise<{ durationMs: number; width: number; height: number }>;
     vdeskProbe: (paths: string[]) => Promise<Probe[]>;
+    vdeskAnalyze: (path: string, name: string, maxSeconds?: number) => Promise<unknown>;
   }
 }
 
@@ -29,9 +30,16 @@ window.vdeskProbe = (paths) => Promise.all(paths.map((path) => new Promise<Probe
   const el = document.createElement(audio ? 'audio' : 'video');
   el.preload = 'metadata';
   el.muted = true;
-  el.onloadedmetadata = () => {
+  const finish = () => {
     const v = el as HTMLVideoElement;
     done({ path, mediaType: audio ? 'audio' : 'video', durationMs: Math.round(el.duration * 1000), ...(audio ? {} : { width: v.videoWidth, height: v.videoHeight }) });
+  };
+  // Some files (WAV without a usable size in the header, streamed WebM) report an infinite
+  // duration until the end has been seen: seek past it and read the real one.
+  el.onloadedmetadata = () => {
+    if (Number.isFinite(el.duration)) return finish();
+    el.ondurationchange = () => { if (Number.isFinite(el.duration)) { el.ondurationchange = null; finish(); } };
+    el.currentTime = 1e9;
   };
   el.onerror = fail(audio ? 'audio' : 'video');
   el.src = fileUrl(path);
@@ -51,3 +59,6 @@ window.vdeskRender = async (project) => {
   if (!saved) throw new Error('Il render non ha prodotto un file.');
   return { durationMs: options.durationMs ?? 0, width: options.canvasWidth ?? 0, height: options.canvasHeight ?? 0 };
 };
+
+/** Tempo + peaks of a local music/voice file, same DSP as the VIVID server (for CUT_TO_BEAT). */
+window.vdeskAnalyze = (path, name, maxSeconds) => analyzeAudioUrl(fileUrl(path), { name, maxSeconds });
