@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Icon Composer layer (build/icon.icon): the soft lilac-cyan glow behind the V. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="34%" r="80%">
+      <stop offset="0" stop-color="#1e2130"/>
+      <stop offset="1" stop-color="#07080b"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#c4b2ff" stop-opacity=".30"/>
+      <stop offset=".45" stop-color="#7fd8ff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#7fd8ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <circle cx="512" cy="512" r="410" fill="url(#glow)"/>
+</svg>
