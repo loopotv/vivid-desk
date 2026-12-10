@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createProject, projectDir } from './projects';
 import { applyLayout, moveInto, promote } from './layout';
 import { runLocalTool } from './local-tools';
-import { advisorBrief, closeTurn, fitTurn, mcpToolNames, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
+import { advisorBrief, closeTurn, fitTurn, mcpToolNames, sandboxPathError, sandboxPaths, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
 import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
 import { vividStdio } from './agent';
@@ -31,6 +31,16 @@ export async function smoke(win: BrowserWindow, shot: string) {
   };
 
   await check('layout', () => { applyLayout(dir, p.name); return existsSync(join(dir, '05-lavorazione', 'immagini')) && existsSync(join(dir, '04-previz', 'shots.js')); });
+  await check('sandbox-paths', () => {
+    const args = { images: ['/home/workdir/attachments/1796921728953_76973a2a.jpg', '/Users/x/real.jpg'], nested: { url: '/mnt/data/a.png' } };
+    const bad = sandboxPaths(args);
+    const hist: ChatMessage[] = [
+      { role: 'user', content: [{ type: 'text', text: 'ciao\n\n<allegati>\n- /Users/x/ref 1.png\n</allegati>' }, { type: 'text', text: '(allegato: /Users/x/ref 1.png)' }] },
+      { role: 'user', content: [{ type: 'text', text: '(immagine letta con read_file: 18.jpg)' }] },
+    ];
+    const msg = sandboxPathError(bad, hist, '/Users/x/proj');
+    return bad.length === 2 && msg.includes('- /Users/x/ref 1.png') && msg.includes('- /Users/x/proj/18.jpg') && !msg.includes('real.jpg');
+  });
   await check('write_file', () => tool('write_file', { path: '01-brief/nota.md', content: 'ciao VIVID\nseconda riga\n' }));
   await check('edit_file', () => tool('edit_file', { path: '01-brief/nota.md', old_text: 'seconda', new_text: 'terza' }));
   await check('read_file', async () => (await tool('read_file', { path: '01-brief/nota.md' })).includes('terza riga'));

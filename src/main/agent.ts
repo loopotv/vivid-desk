@@ -95,15 +95,20 @@ function gitBash(): string | undefined {
 /** Attached images, downscaled, for the VIVID engine (the Claude engine reads them with Read). */
 function imageParts(paths: string[]): ChatPart[] {
   const out: ChatPart[] = [];
+  let n = 0;
   for (const p of paths) {
+    if (n >= 6) break;
     if (!/\.(png|jpe?g|webp|gif)$/i.test(p)) continue;
     const img = nativeImage.createFromPath(p);
     if (img.isEmpty()) continue;
     const { width, height } = img.getSize();
     const small = width > 1024 || height > 1024 ? img.resize(width >= height ? { width: 1024 } : { height: 1024 }) : img;
-    out.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${small.toJPEG(80).toString('base64')}` } });
+    // The label ties each image to its real path: without it some providers (Grok) show the model
+    // their own sandbox names (/home/workdir/attachments/…) and the model passes those to the tools.
+    out.push({ type: 'text', text: `(allegato: ${p})` }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${small.toJPEG(80).toString('base64')}` } });
+    n++;
   }
-  return out.slice(0, 6);
+  return out;
 }
 
 function toolResultText(content: unknown): string {

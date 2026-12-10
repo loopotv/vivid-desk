@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import { CAP_DENIED, CAP_STOP } from './turn-budget';
 import { randomUUID } from 'node:crypto';
+import { isAbsolute, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { LOCAL_TOOLS, runLocalTool } from './local-tools';
@@ -326,6 +327,37 @@ export interface VividCtx {
 }
 
 const MAX_STEPS = 60;
+
+/** Paths that live in a provider's sandbox, not on this computer (Grok names attached images /home/workdir/attachments/…). */
+const SANDBOX_PATH = /^\/(home\/workdir|mnt\/data|mnt\/user-data)\//;
+
+export function sandboxPaths(v: unknown, out: string[] = []): string[] {
+  if (typeof v === 'string') { if (SANDBOX_PATH.test(v)) out.push(v); }
+  else if (Array.isArray(v)) for (const x of v) sandboxPaths(x, out);
+  else if (v && typeof v === 'object') for (const x of Object.values(v)) sandboxPaths(x, out);
+  return out;
+}
+
+/** Real image paths the model has been shown in this conversation: attachments and read_file. */
+export function knownImagePaths(history: ChatMessage[], dir: string): string[] {
+  const found = new Set<string>();
+  const scan = (t: string) => {
+    for (const m of t.matchAll(/\((?:allegato|immagine letta con read_file): ([^\n)]+?)\)/g)) found.add(isAbsolute(m[1]) ? m[1] : join(dir, m[1]));
+    for (const block of t.matchAll(/<allegati>\n([\s\S]*?)\n<\/allegati>/g)) for (const l of block[1].split('\n')) if (l.startsWith('- ')) found.add(l.slice(2).trim());
+  };
+  for (const m of history) {
+    if (m.role !== 'user') continue;
+    if (typeof m.content === 'string') scan(m.content);
+    else if (Array.isArray(m.content)) for (const p of m.content) if (p.type === 'text') scan(p.text);
+  }
+  return [...found].filter((p) => /\.(png|jpe?g|webp|gif|heic|tiff?)$/i.test(p));
+}
+
+export function sandboxPathError(bad: string[], history: ChatMessage[], dir: string): string {
+  const real = knownImagePaths(history, dir);
+  return `Questi percorsi non esistono su questo computer: ${bad.join(', ')}. Sono i nomi che il provider del modello dà alle immagini, non file veri. `
+    + (real.length ? `Usa i percorsi reali:\n${real.map((p) => `- ${p}`).join('\n')}` : 'Usa i percorsi in <allegati> o quelli dei file della cartella del progetto.');
+}
 const DENIED = "L'utente non ha approvato questa chiamata. Non riprovarla: chiedi cosa cambiare.";
 
 export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
@@ -407,6 +439,8 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
         const t = full.get(String(args.name ?? ''));
         out = t ? JSON.stringify({ name: t.name, description: t.description, inputSchema: t.inputSchema }) : `Tool sconosciuto: ${String(args.name)}`;
         isError = !t;
+      } else if (full.has(call.name) && sandboxPaths(args).length) {
+        out = sandboxPathError(sandboxPaths(args), history, ctx.dir); isError = true;
       } else if (full.has(call.name)) {
         try {
           const r = await client.callTool({ name: call.name, arguments: args }, undefined, { signal: ctx.signal, timeout: 10 * 60_000, resetTimeoutOnProgress: true });
