@@ -2,7 +2,7 @@
 // stepped frame by frame in a hidden transparent window and encoded, with its alpha, into a
 // plain H.264 MP4 the timeline can use: colour and alpha matte side by side ("alpha-packed",
 // see vivid-render alpha-packed.ts), because Chromium's WebCodecs cannot encode alpha.
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, type NativeImage } from 'electron';
 import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -59,8 +59,12 @@ function wire() {
     const job = jobs.get(e.sender.id);
     if (!job) throw new Error('Nessuna grafica in corso per questa finestra.');
     const wc = job.capture.webContents;
+    const before = paintSeq(job.capture);
     await wc.executeJavaScript(`(async () => { await window.__player.renderSeek(${i / job.fps}); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); })()`);
-    let img = await wc.capturePage();
+    // Offscreen windows hand their frames to 'paint' (with alpha); capturePage comes back
+    // empty there on Windows, so it is only the fallback.
+    wc.invalidate();
+    let img = (await nextPaint(job.capture, before, 3000)) ?? await wc.capturePage();
     const s = img.getSize();
     if (s.width !== job.width || s.height !== job.height) img = img.resize({ width: job.width, height: job.height, quality: 'best' });
     job.onProgress?.(Math.round((100 * (i + 1)) / job.frames));
@@ -74,6 +78,30 @@ function wire() {
   });
 }
 
+// Last frame each offscreen window painted, numbered so a capture waits for one painted after its seek.
+const paints = new WeakMap<BrowserWindow, { seq: number; img: NativeImage | null; wait: Array<() => void> }>();
+function trackPaints(win: BrowserWindow) {
+  const st = { seq: 0, img: null as NativeImage | null, wait: [] as Array<() => void> };
+  paints.set(win, st);
+  win.webContents.setFrameRate(60);
+  win.webContents.on('paint', (_e, _dirty, image) => {
+    st.seq++; st.img = image;
+    for (const w of st.wait.splice(0)) w();
+  });
+}
+function paintSeq(win: BrowserWindow): number { return paints.get(win)?.seq ?? 0; }
+async function nextPaint(win: BrowserWindow, after: number, timeoutMs: number): Promise<NativeImage | null> {
+  const st = paints.get(win);
+  if (!st) return null;
+  const end = Date.now() + timeoutMs;
+  while (st.seq <= after || !st.img || st.img.isEmpty()) {
+    const left = end - Date.now();
+    if (left <= 0) return null;
+    await new Promise<void>((r) => { const t = setTimeout(r, left); st.wait.push(() => { clearTimeout(t); r(); }); });
+  }
+  return st.img;
+}
+
 /** Load the composition in a hidden, transparent, offscreen window and wait for the HyperFrames runtime. */
 async function openComposition(htmlPath: string, width: number, height: number): Promise<{ win: BrowserWindow; durationS: number }> {
   const win = new BrowserWindow({
@@ -81,6 +109,7 @@ async function openComposition(htmlPath: string, width: number, height: number):
     // Own in-memory session: the network block below must not touch the app's.
     webPreferences: { offscreen: true, backgroundThrottling: false, sandbox: true, contextIsolation: true, partition: 'vdesk-graphics' },
   });
+  trackPaints(win);
   // Offline: the composition may not reach the network.
   win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (_d, cb) => cb({ cancel: true }));
   await win.loadFile(htmlPath);
