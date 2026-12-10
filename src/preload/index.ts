@@ -57,6 +57,9 @@ const api = {
   render: {
     progress: (pct: number) => ipcRenderer.send('render:progress', pct),
     save: (bytes: Uint8Array) => ipcRenderer.invoke('render:save', bytes) as Promise<void>,
+    /** A HyperFrames graphic being encoded: frame i as BGRA (premultiplied), then the MP4 bytes. */
+    graphicFrame: (i: number) => ipcRenderer.invoke('graphic:frame', i) as Promise<Uint8Array>,
+    graphicSave: (bytes: Uint8Array) => ipcRenderer.invoke('graphic:save', bytes) as Promise<void>,
   },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),
   platform: process.platform as string,

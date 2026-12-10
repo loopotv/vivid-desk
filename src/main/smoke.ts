@@ -9,7 +9,8 @@ import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
 import { vividStdio } from './agent';
 import { emptyProjectFile, openHeadlessProject } from 'vivid-editor-core';
-import { renderTimeline } from './render-timeline';
+import { probeMedia, renderTimeline, samplePixels } from './render-timeline';
+import { renderGraphic } from './graphics';
 import { runTimelineTool } from './timeline-tools';
 
 /**
@@ -252,6 +253,49 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const r = await runTimelineTool('timeline_render', dir, { project: created.project });
     if (r.isError) throw new Error(r.text);
     return results.join(' | ');
+  });
+  await check('hyperframes graphic', async () => {
+    // A 2 s HyperFrames title (transparent) → alpha-packed MP4 → overlay on a red picture → render:
+    // the red must show through where the graphic is transparent, the bar must cover it where it is not.
+    const comp = join(dir, '07-montaggio', 'grafica-smoke');
+    mkdirSync(comp, { recursive: true });
+    writeFileSync(join(comp, 'index.html'), `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=1080, height=1920">
+<script src="assets/gsap.min.js"></script>
+<style>html,body{margin:0;width:1080px;height:1920px;overflow:hidden;background:transparent}
+#root{position:relative;width:1080px;height:1920px;overflow:hidden}.clip{position:absolute;inset:0;visibility:hidden}
+#bar{position:absolute;left:90px;top:1270px;width:600px;height:20px;background:#9be8ff}
+#title{position:absolute;left:90px;top:1320px;font:800 120px/1 sans-serif;color:#fff}</style></head><body>
+<div id="root" data-composition-id="smoke" data-width="1080" data-height="1920" data-start="0" data-duration="2">
+<div id="card" class="clip" data-start="0" data-duration="2" data-track-index="1"><div id="bar"></div><div id="title">Smoke</div></div></div>
+<script>const tl = gsap.timeline({ paused: true }); tl.from('#title', { opacity: 0, y: 60, duration: 0.5 }, 0.1);
+window.__timelines = window.__timelines || {}; window.__timelines['smoke'] = tl;</script>
+<script src="assets/hyperframe.runtime.iife.js"></script></body></html>`);
+    const out = join(dir, '07-montaggio', 'titolo smoke.alpha-right.mp4');
+    const g = await renderGraphic(join(comp, 'index.html'), out);
+    if (g.packing !== 'right' || g.frames !== 60) throw new Error(JSON.stringify(g));
+    const [probe] = await probeMedia([out]);
+    if (probe.width !== 2160 || probe.height !== 1920) throw new Error(`file ${probe.width}×${probe.height}, atteso 2160×1920`);
+    const red = Buffer.alloc(1080 * 1920 * 4);
+    for (let i = 0; i < red.length; i += 4) { red[i] = 0; red[i + 1] = 0; red[i + 2] = 220; red[i + 3] = 255; } // BGRA
+    writeFileSync(join(dir, '03-sorgenti', 'smoke rosso.png'), nativeImage.createFromBitmap(red, { width: 1080, height: 1920 }).toPNG());
+    const c = await runTimelineTool('timeline_create', dir, {
+      name: 'Prova grafica', preset: 'portrait-fhd',
+      media: [{ path: '03-sorgenti/smoke rosso.png', id: 'bg' }, { path: '07-montaggio/titolo smoke.alpha-right.mp4', id: 'g' }],
+      commands: [{ type: 'ADD_CLIP', payload: { assetId: 'bg', durationMs: 2000 } }, { type: 'ADD_CLIP', payload: { assetId: 'g', startMs: 0, trackId: 'V2' } }],
+    });
+    if (c.isError) throw new Error(c.text);
+    const created = JSON.parse(c.text) as { project: string };
+    const r = await runTimelineTool('timeline_render', dir, { project: created.project });
+    if (r.isError) throw new Error(r.text);
+    const video = r.text.match(/Video pronto: (.+)/)?.[1]?.trim() ?? '';
+    // At 1.5 s the title has faded in (it is transparent on frame 0: a stale frame would miss it).
+    const [bg, bar, title] = await samplePixels(video, 1.5, [[540, 400], [300, 1280], [120, 1380]]);
+    const [early] = await samplePixels(video, 0.05, [[120, 1380]]);
+    const isRed = (p: number[]) => p[0] > 180 && p[1] < 60 && p[2] < 60;
+    const isBar = bar[0] < 200 && bar[1] > 180 && bar[2] > 200; // #9be8ff
+    const isWhite = title.every((v) => v > 200);
+    if (!isRed(bg) || !isBar || !isWhite || !isRed(early)) throw new Error(`sfondo ${bg} (atteso rosso), barra ${bar} (attesa #9be8ff), titolo ${title} (atteso bianco), titolo a 0 s ${early} (atteso rosso) in ${video}`);
+    return `${g.frames} fotogrammi in ${g.ms} ms, ${Math.round(g.size / 1024)} KB; render: sfondo ${bg}, barra ${bar}, titolo ${title}`;
   });
   await check('chat scroll', async () => {
     const r = await win.webContents.executeJavaScript(`(() => {

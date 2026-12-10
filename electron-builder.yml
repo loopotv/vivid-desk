@@ -16,6 +16,8 @@ extraResources:
     to: skill
   - from: resources/templates
     to: templates
+  - from: resources/hyperframes
+    to: hyperframes
 mac:
   category: public.app-category.graphics-design
   target:

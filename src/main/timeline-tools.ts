@@ -70,7 +70,11 @@ async function addMedia(ed: HeadlessEditor, dir: string, media: unknown): Promis
     let id = list[i].id || basename(p.path);
     for (let n = 2; taken.has(id) && !list[i].id; n++) id = `${basename(p.path)}-${n}`;
     taken.add(id);
-    const asset: AssetClip = { id, name: basename(p.path), url: p.path, file: null, durationMs: p.durationMs, mediaType: p.mediaType, intrinsicWidth: p.width, intrinsicHeight: p.height, localPath: p.path };
+    // HyperFrames graphics (graphic_render): colour + alpha matte side by side, named *.alpha-right.mp4 / *.alpha-below.mp4.
+    const packing = p.mediaType === 'video' ? p.path.match(/\.alpha-(right|below)\.mp4$/i)?.[1]?.toLowerCase() as 'right' | 'below' | undefined : undefined;
+    const w = packing === 'right' && p.width ? p.width / 2 : p.width;
+    const h = packing === 'below' && p.height ? p.height / 2 : p.height;
+    const asset: AssetClip = { id, name: basename(p.path), url: p.path, file: null, durationMs: p.durationMs, mediaType: p.mediaType, intrinsicWidth: w, intrinsicHeight: h, localPath: p.path, ...(packing && { alphaPacked: packing }) };
     if (state.assetLibrary.some((a) => a.id === id)) ed.store.setState((s) => ({ assetLibrary: s.assetLibrary.map((a) => (a.id === id ? asset : a)) }));
     else ed.store.getState().addAsset(asset);
     ids.push(id);

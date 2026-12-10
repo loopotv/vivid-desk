@@ -1,7 +1,6 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, Notification, protocol, shell, ShareMenu } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, protocol, shell, ShareMenu } from 'electron';
 import { existsSync, mkdtempSync, readdirSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
 import { extname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { answerPermission, approvePendingSpend, isBusy, pendingPermissions, send, stop, type AgentEvent } from './agent';
@@ -9,6 +8,7 @@ import { createProject, listProjects, openFolder, projectDir, readProject, saveP
 import { getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
 import { isInside, listDir } from './local-tools';
 import { sniffImage } from './media';
+import { fileResponse } from './file-response';
 import { isDefaultName, titleFrom } from '../shared/title';
 import { applyLayout, hasLayout, isUntouchedLayout, moveInto, promote, saveOwnFile } from './layout';
 
@@ -308,12 +308,8 @@ void app.whenReady().then(() => {
   if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(join(app.getAppPath(), 'build', 'icon.png'));
   protocol.handle('vdesk-file', async (req) => {
     try {
-      // Range is forwarded so <video> can seek; the CORS header lets the render window draw
-      // local media on a canvas without tainting it (WebCodecs refuses a tainted canvas).
-      const res = await net.fetch(pathToFileURL(urlPath(new URL(req.url))).toString(), { headers: req.headers });
-      const headers = new Headers(res.headers);
-      headers.set('Access-Control-Allow-Origin', '*');
-      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+      // Range requests (seeking in <video>) and CORS (canvas stays untainted): see file-response.ts.
+      return await fileResponse(urlPath(new URL(req.url)), req.headers.get('range'));
     } catch { return new Response(null, { status: 404 }); }
   });
   protocol.handle('vdesk-thumb', async (req) => {
