@@ -172,3 +172,23 @@ export async function renderGraphic(htmlPath: string, outPath: string, opts: { f
     if (!capture.isDestroyed()) capture.destroy();
   }
 }
+
+/** Diagnostics: one frame of a composition, how it was captured and what it holds. */
+export async function probeGraphicFrame(htmlPath: string, timeS: number, selector: string): Promise<string> {
+  await ensureRuntime(dirname(htmlPath));
+  const size = compositionSize(await readFile(htmlPath, 'utf8')) ?? { width: 1080, height: 1920 };
+  const { win } = await openComposition(htmlPath, size.width, size.height);
+  try {
+    const wc = win.webContents;
+    const before = paintSeq(win);
+    const dom = await wc.executeJavaScript(`(async () => { await window.__player.renderSeek(${timeS}); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return 'no ' + ${JSON.stringify(selector)};
+      const b = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+      return 'el ' + [b.x, b.y, b.width, b.height].map(Math.round) + ' op ' + cs.opacity + ' vis ' + cs.visibility + ' win ' + innerWidth + 'x' + innerHeight + ' dpr ' + devicePixelRatio; })()`);
+    wc.invalidate();
+    const painted = await nextPaint(win, before, 3000);
+    const captured = await wc.capturePage();
+    const count = (img: NativeImage) => { const b = img.toBitmap(); let n = 0; for (let i = 3; i < b.length; i += 4) if (b[i] > 0) n++; return `${img.getSize().width}x${img.getSize().height} opachi ${n}`; };
+    return `${dom} | paint ${painted ? count(painted) : 'nessuno'} (seq ${paintSeq(win)}) | capture ${count(captured)}`;
+  } finally { win.destroy(); }
+}
