@@ -39,8 +39,20 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Select Xcode 26+ (actool compiles the Icon Composer icon)
+        if: runner.os == 'macOS'
+        run: |
+          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode"; fi
+          xcrun actool --version
       - run: npm run typecheck
       - run: npm run ${{ matrix.dist }}
+      - name: macOS icon is the Icon Composer one
+        if: runner.os == 'macOS'
+        run: |
+          res="$(dirname "$(dirname "${{ matrix.app }}")")/Resources"
+          test -f "$res/Assets.car"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$res/../Info.plist"
       - name: Smoke test on the packaged app
         env:
           VDESK_SMOKE: ${{ runner.temp }}/smoke-${{ matrix.os }}.png
