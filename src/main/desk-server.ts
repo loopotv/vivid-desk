@@ -1,0 +1,27 @@
+// The Claude engine sees the offline timeline tools through an in-process MCP server
+// ("desk"): same definitions and code as the VIVID engine's (timeline-tools.ts).
+import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import { TIMELINE_TOOLS, runTimelineTool } from './timeline-tools';
+
+const media = z.array(z.object({ path: z.string(), id: z.string().optional() })).optional()
+  .describe('Local files to add to the project library: video, images, music/voice (mp3, wav, m4a). Paths relative to the project folder or absolute. ADD_CLIP refers to them by id (default: the file name).');
+const commands = z.array(z.object({ type: z.string(), payload: z.record(z.string(), z.unknown()) })).optional()
+  .describe('Editing commands, exactly the format of vivid_edit_timeline: [{ "type": "ADD_CLIP", "payload": { "assetId": "…" } }, …].');
+const desc = (name: string) => TIMELINE_TOOLS.find((t) => t.name === name)!.description;
+
+export function deskServer(dir: string, signal: AbortSignal) {
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const r = await runTimelineTool(name, dir, args, signal);
+    return { content: [{ type: 'text' as const, text: r.text }], isError: !!r.isError };
+  };
+  return createSdkMcpServer({
+    name: 'desk',
+    version: '1.0.0',
+    tools: [
+      tool('timeline_create', desc('timeline_create'), { name: z.string(), preset: z.string().optional(), media, commands }, (a) => run('timeline_create', a)),
+      tool('timeline_edit', desc('timeline_edit'), { project: z.string(), media, commands }, (a) => run('timeline_edit', a)),
+      tool('timeline_render', desc('timeline_render'), { project: z.string(), output: z.string().optional() }, (a) => run('timeline_render', a)),
+    ],
+  });
+}

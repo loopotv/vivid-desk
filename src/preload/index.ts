@@ -53,6 +53,11 @@ const api = {
   media: {
     bytes: (src: { path?: string; url?: string }) => ipcRenderer.invoke('media:bytes', src) as Promise<{ bytes: Uint8Array; type: string }>,
   },
+  /** Only for the hidden render window (render.html). */
+  render: {
+    progress: (pct: number) => ipcRenderer.send('render:progress', pct),
+    save: (bytes: Uint8Array) => ipcRenderer.invoke('render:save', bytes) as Promise<void>,
+  },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),
   platform: process.platform as string,
   sep: process.platform === 'win32' ? '\\' : '/',

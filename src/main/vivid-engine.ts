@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { LOCAL_TOOLS, runLocalTool } from './local-tools';
+import { TIMELINE_TOOLS, isTimelineTool, runTimelineTool } from './timeline-tools';
 import { GUIDES, readGuide } from './prompt';
 
 /**
@@ -370,7 +371,7 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
       headers: { 'Content-Type': 'application/json', 'X-API-Key': ctx.apiKey, 'User-Agent': `vivid-desk/${app.getVersion()}` },
       body: JSON.stringify({
         model, maxTokens, reasoningEffort: withTools ? ctx.effort : 'low',
-        ...(withTools ? { tools: [...toolDefs(tools, loadedTools(messages), !!ctx.advisor), ...LOCAL_TOOLS] } : {}),
+        ...(withTools ? { tools: [...toolDefs(tools, loadedTools(messages), !!ctx.advisor), ...LOCAL_TOOLS, ...TIMELINE_TOOLS] } : {}),
         messages,
       }),
       signal: ctx.signal,
@@ -448,6 +449,9 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
           out = parts.map((p) => (p.type === 'text' ? p.text ?? '' : `[${p.type}]`)).join('\n');
           isError = !!r.isError;
         } catch (e) { out = e instanceof Error ? e.message : String(e); isError = true; }
+      } else if (isTimelineTool(call.name)) {
+        const r = await runTimelineTool(call.name, ctx.dir, args, ctx.signal);
+        out = r.text; isError = !!r.isError;
       } else if (LOCAL_TOOLS.some((t) => t.name === call.name)) {
         const r = await runLocalTool(call.name, ctx.dir, args, ctx.signal);
         out = r.text; isError = !!r.isError;

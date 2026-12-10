@@ -1,4 +1,6 @@
 import { existsSync } from 'node:fs';
+import { deskServer } from './desk-server';
+import { isTimelineTool } from './timeline-tools';
 import { CAP_DENIED, turnBudget, vividBalance, type TurnBudget } from './turn-budget';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -32,7 +34,7 @@ const FREE = new Set([
   'vivid_list_editor_projects', 'vivid_get_editor_project', 'vivid_create_editor_project', 'vivid_edit_timeline',
   'vivid_render_project', 'vivid_render_status', 'vivid_music_status', 'vivid_product_sheet', 'vivid_record_ui', 'vivid_buy_credits',
 ]);
-const bare = (tool: string) => tool.replace(/^mcp__vivid__/, '');
+const bare = (tool: string) => tool.replace(/^mcp__(vivid|desk)__/, '');
 /** Calls that cost credits and count against the per-turn cap (the advisor is a model call). */
 const spends = (tool: string) => {
   const name = bare(tool);
@@ -59,6 +61,11 @@ function approvalReason(tool: string, input: Record<string, unknown>, dir: strin
   }
   if (SHELL.has(name)) return 'Comando da terminale';
   if (name.startsWith('vivid_')) return !getSettings().confirmSpend || FREE.has(name) ? null : SPEND;
+  // Offline editing: free, no network; only the files it writes must stay in the project folder.
+  if (isTimelineTool(name)) {
+    const targets = [input.project, input.output].filter((v) => typeof v === 'string' && v).map((v) => resolveIn(dir, v));
+    return targets.every((t) => isInside(dir, t)) ? null : 'Scrive fuori dalla cartella del progetto';
+  }
   return 'deny';
 }
 
@@ -231,7 +238,7 @@ export async function send(project: Project, text: string, attachments: string[]
         cwd: dir,
         systemPrompt: systemPrompt('claude'),
         tools: ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(process.platform !== 'win32' || bash ? ['Bash'] : [])],
-        mcpServers: { vivid: vividServer() },
+        mcpServers: { vivid: vividServer(), desk: deskServer(dir, run.abort.signal) },
         // Only vivid: no ~/.claude settings, no .mcp.json, no claude.ai connectors (they were ~60k tokens a turn).
         settingSources: [],
         strictMcpConfig: true,
@@ -329,6 +336,12 @@ type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
 function finishTool(project: Project, push: (i: ChatItem) => void, item: ToolItem, status: ToolItem['status'], out: string) {
   const next: ToolItem = { ...item, status, output: out.slice(0, 20_000) };
   push(next);
+  // A finished offline render: the MP4 is already in 07-montaggio/, show it with the results.
+  if (status === 'done' && bare(item.name) === 'timeline_render') {
+    const path = /^Video pronto: (.+)$/m.exec(out)?.[1]?.trim();
+    if (path) { push({ ...next, media: [{ url: '', kind: 'video', path, tool: 'timeline_render' }] }); saveProject(project); }
+    return;
+  }
   if (status !== 'done' || !item.name.startsWith('vivid_')) return;
   const found = extractMedia(item.name, out);
   if (!found.length) return;

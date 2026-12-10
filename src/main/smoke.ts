@@ -1,5 +1,5 @@
 import { app, nativeImage, type BrowserWindow } from 'electron';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createProject, projectDir } from './projects';
 import { applyLayout, moveInto, promote } from './layout';
@@ -8,6 +8,9 @@ import { advisorBrief, closeTurn, fitTurn, mcpToolNames, sandboxPathError, sandb
 import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
 import { vividStdio } from './agent';
+import { emptyProjectFile, openHeadlessProject } from 'vivid-editor-core';
+import { renderTimeline } from './render-timeline';
+import { runTimelineTool } from './timeline-tools';
 
 /**
  * Smoke test without the model (no credits, no keys): VDESK_SMOKE=<screenshot.png>.
@@ -148,6 +151,75 @@ export async function smoke(win: BrowserWindow, shot: string) {
   await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); localStorage.setItem('fileView', 'grid'); location.reload()`);
   await new Promise((r) => setTimeout(r, 2500));
   // A long chat must scroll inside .scroll, not grow the window's grid row past the viewport.
+  // Offline editing: a timeline built headless with vivid-editor-core, rendered by vivid-render in a
+  // hidden window. Pass 1 renders a local image + text; pass 2 cuts that MP4 as a video clip.
+  await check('render timeline', async () => {
+    const mont = join(dir, '07-montaggio');
+    mkdirSync(mont, { recursive: true });
+    const imgPath = join(dir, '03-sorgenti', 'smoke render.png');
+    mkdirSync(join(dir, '03-sorgenti'), { recursive: true });
+    writeFileSync(imgPath, nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGN4oGAARAwQCgAkDgTBbmg9sgAAAABJRU5ErkJggg==').resize({ width: 640, height: 360 }).toPNG());
+    const preset = { id: 'smoke', label: '16:9', width: 1280, height: 720 };
+    // 2 s of a 440 Hz tone, 48 kHz mono 16-bit WAV: the music bed of pass 2.
+    const wavPath = join(dir, '03-sorgenti', 'smoke tone.wav');
+    const n = 96_000, wav = Buffer.alloc(44 + n * 2);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36 + n * 2, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(48_000, 24); wav.writeUInt32LE(96_000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(n * 2, 40);
+    for (let i = 0; i < n; i++) wav.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 440 * i / 48_000) * 8000), 44 + i * 2);
+    writeFileSync(wavPath, wav);
+    type LocalAsset = { id: string; name: string; durationMs: number; mediaType: 'image' | 'video' | 'audio'; localPath: string; intrinsicWidth?: number; intrinsicHeight?: number };
+    const build = (name: string, asset: LocalAsset, music?: LocalAsset) => {
+      const ed = openHeadlessProject(emptyProjectFile(name, preset), { resolveUrl: () => null, resolveLocal: (p) => p });
+      for (const a of music ? [asset, music] : [asset]) ed.store.getState().addAsset({ ...a, url: a.localPath, file: null });
+      const r = ed.apply([
+        { type: 'ADD_CLIP', payload: { assetId: asset.id } },
+        ...(music ? [{ type: 'ADD_CLIP', payload: { assetId: music.id } } as const] : []),
+        { type: 'ADD_TEXT', payload: { text: 'VIVID offline', startMs: 0, endMs: 1500 } as never },
+      ]);
+      if (r.errors.length) throw new Error(r.errors.join('; '));
+      const path = join(mont, `${name}.vivid.json`);
+      writeFileSync(path, JSON.stringify(ed.toProjectFile(), null, 1));
+      return path;
+    };
+    const p1 = build('smoke-1', { id: 'img', name: 'smoke render.png', durationMs: 2000, mediaType: 'image', localPath: imgPath, intrinsicWidth: 640, intrinsicHeight: 360 });
+    const r1 = await renderTimeline(p1, join(mont, 'smoke-1.mp4'));
+    const p2 = build('smoke-2', { id: 'vid', name: 'smoke-1.mp4', durationMs: r1.durationMs, mediaType: 'video', localPath: r1.path, intrinsicWidth: 1920, intrinsicHeight: 1080 }, { id: 'tone', name: 'smoke tone.wav', durationMs: 2000, mediaType: 'audio', localPath: wavPath });
+    const r2 = await renderTimeline(p2, join(mont, 'smoke-2.mp4'));
+    // Same as fileUrl() in the renderer's util.ts (that module reads window.desk at load).
+    const fileUrl = (path: string) => `vdesk-file://local${path.replace(/\\/g, '/').replace(/^(?=[A-Za-z]:)/, '/').split('/').map((x, i) => (i === 1 && /^[A-Za-z]:$/.test(x) ? x : encodeURIComponent(x))).join('/')}`;
+    const probe = (path: string) => win.webContents.executeJavaScript(`new Promise((ok) => { const v = document.createElement('video'); v.muted = true; v.onloadedmetadata = () => ok(Math.round(v.duration * 1000) + 'ms ' + v.videoWidth + 'x' + v.videoHeight); v.onerror = () => ok('ERR'); v.src = ${JSON.stringify(fileUrl(path))}; })`) as Promise<string>;
+    const [d1, d2] = [await probe(r1.path), await probe(r2.path)];
+    // The MP4 of pass 2 must carry the tone: decode its audio and measure the level.
+    const level = await win.webContents.executeJavaScript(`fetch(${JSON.stringify(fileUrl(r2.path))}).then((r) => r.arrayBuffer()).then((b) => new OfflineAudioContext(1, 48000, 48000).decodeAudioData(b)).then((a) => { const d = a.getChannelData(0); let s = 0; for (let i = 0; i < d.length; i++) s += d[i] * d[i]; return Math.sqrt(s / d.length).toFixed(3); }).catch((e) => 'ERR ' + e.message)`) as string;
+    const ok = r1.size > 5_000 && r2.size > 5_000 && !d1.startsWith('ERR') && !d2.startsWith('ERR') && d1.includes('1920x1080') && d2.includes('1920x1080') && Number(level) > 0.05; // the editor exports the short side at 1080
+    const info = `immagine: ${d1} ${Math.round(r1.size / 1024)} KB in ${r1.ms} ms | video+musica: ${d2} ${Math.round(r2.size / 1024)} KB in ${r2.ms} ms, audio rms ${level}`;
+    if (!ok) throw new Error(info);
+    return info;
+  });
+  // The same path as the model: create with local files + commands, edit, render (no network).
+  await check('timeline tools', async () => {
+    const c = await runTimelineTool('timeline_create', dir, {
+      name: 'Prova montaggio', preset: 'portrait-fhd',
+      media: [{ path: '03-sorgenti/smoke render.png', id: 'foto' }, { path: '03-sorgenti/smoke tone.wav', id: 'musica' }],
+      commands: [{ type: 'ADD_CLIP', payload: { assetId: 'foto' } }, { type: 'ADD_CLIP', payload: { assetId: 'musica' } }],
+    });
+    if (c.isError) throw new Error(c.text);
+    const created = JSON.parse(c.text) as { project: string; errors?: string[]; created?: { clips: string[] } };
+    if (created.errors?.length) throw new Error(created.errors.join('; '));
+    const clip = created.created!.clips[0];
+    const e = await runTimelineTool('timeline_edit', dir, { project: created.project, commands: [
+      { type: 'ADD_TEXT', payload: { text: 'Nuova collezione', startMs: 0, endMs: 2500, x: 0.5, y: 0.3 } },
+      { type: 'SET_TRANSITION', payload: { clipId: clip, edge: 'out', type: 'fade-black', durationMs: 600 } },
+    ] });
+    if (e.isError || (JSON.parse(e.text) as { errors?: string[] }).errors?.length) throw new Error(e.text.slice(0, 300));
+    const bad = await runTimelineTool('timeline_edit', dir, { project: created.project, commands: [{ type: 'ADD_CLIP', payload: {} }] });
+    if (!bad.isError || !bad.text.includes('Invalid commands')) throw new Error('un comando sbagliato doveva tornare come errore: ' + bad.text.slice(0, 200));
+    const json = readFileSync(join(dir, created.project), 'utf8');
+    if (!json.includes('"localPath": "../03-sorgenti/smoke render.png"')) throw new Error('percorsi non relativi nel progetto');
+    const r = await runTimelineTool('timeline_render', dir, { project: created.project });
+    if (r.isError) throw new Error(r.text);
+    return r.text.split('\n').slice(1).join(' ') + ' | ' + created.project;
+  });
   await check('chat scroll', async () => {
     const r = await win.webContents.executeJavaScript(`(() => {
       const s = document.querySelector('.scroll'); if (!s) return 'FAIL no .scroll';

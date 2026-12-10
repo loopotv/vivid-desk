@@ -1,0 +1,125 @@
+/**
+ * Offline video editing: timeline projects (vivid-editor-core ProjectFile v2) as files in the
+ * project folder, edited with the same commands as vivid_edit_timeline and rendered on this
+ * computer by vivid-render. No upload, no network, no credits. Shared by both engines.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { emptyProjectFile, openHeadlessProject, type AssetClip, type HeadlessEditor } from 'vivid-editor-core';
+import { parseCommands } from 'vivid-mcp/dist/commands-schema.js';
+import { presetFor, subtitlesOf, summarize } from 'vivid-mcp/dist/editor.js';
+import { probeMedia, renderTimeline } from './render-timeline';
+import type { LocalResult, LocalToolDef } from './local-tools';
+
+const MEDIA = { type: 'array', description: 'Local files to add to the project library: video, images, music/voice (mp3, wav, m4a). Paths relative to the project folder or absolute. ADD_CLIP refers to them by id (default: the file name).', items: { type: 'object', properties: { path: { type: 'string' }, id: { type: 'string' } }, required: ['path'] } };
+const COMMANDS = { type: 'array', description: 'Editing commands, exactly the format of vivid_edit_timeline: [{ "type": "ADD_CLIP", "payload": { "assetId": "…" } }, …]. Ids of clips, texts and objects come back in the result.', items: { type: 'object', properties: { type: { type: 'string' }, payload: { type: 'object' } }, required: ['type', 'payload'] } };
+
+export const TIMELINE_TOOLS: LocalToolDef[] = [
+  {
+    name: 'timeline_create',
+    description: 'Create an offline video edit: a timeline project file in 07-montaggio/ built from local files (clips, photos, music, voice-over), optionally with a first batch of editing commands. Everything stays on this computer and costs no credits. Then timeline_render makes the MP4. Presets: portrait-fhd 1080x1920 (default, reels), square 1080x1080, social 864x1080, landscape-fhd 1920x1080.',
+    parameters: { type: 'object', properties: { name: { type: 'string' }, preset: { type: 'string' }, media: MEDIA, commands: COMMANDS }, required: ['name'] },
+  },
+  {
+    name: 'timeline_edit',
+    description: 'Edit an offline timeline project (.vivid.json): add local files and/or apply editing commands (cut, trim, texts, transitions, looks, effects…). Without commands it returns the current timeline (clips, texts, ids). Costs no credits.',
+    parameters: { type: 'object', properties: { project: { type: 'string', description: 'The .vivid.json file' }, media: MEDIA, commands: COMMANDS }, required: ['project'] },
+  },
+  {
+    name: 'timeline_render',
+    description: 'Render an offline timeline project to MP4 on this computer (H.264 + AAC, short side 1080 px), with the same renderer as the vividai.tv editor. Writes 07-montaggio/<name>.mp4 unless output is given. Free, works offline; takes about the length of the video or less.',
+    parameters: { type: 'object', properties: { project: { type: 'string' }, output: { type: 'string' } }, required: ['project'] },
+  },
+];
+
+export const isTimelineTool = (name: string) => TIMELINE_TOOLS.some((t) => t.name === name);
+
+const slugify = (s: string) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'montaggio';
+const abs = (dir: string, p: string) => (isAbsolute(p) ? resolve(p) : resolve(dir, p));
+
+/** Open a project file with local assets resolved against its folder. */
+function open(file: string): HeadlessEditor {
+  const raw = JSON.parse(readFileSync(file, 'utf8'));
+  for (const a of raw.assets ?? []) if (typeof a.localPath === 'string' && !isAbsolute(a.localPath)) a.localPath = resolve(dirname(file), a.localPath);
+  return openHeadlessProject(raw, { resolveUrl: () => null, resolveLocal: (p) => p });
+}
+
+/** Save with media paths relative to the project file when they sit in the project folder. */
+function save(ed: HeadlessEditor, file: string, root: string) {
+  const out = ed.toProjectFile();
+  for (const a of out.assets as Array<{ localPath?: string }>) {
+    if (a.localPath && !relative(root, a.localPath).startsWith('..')) a.localPath = relative(dirname(file), a.localPath).split('\\').join('/');
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(out, null, 1));
+}
+
+async function addMedia(ed: HeadlessEditor, dir: string, media: unknown): Promise<string[]> {
+  const list = Array.isArray(media) ? media as Array<{ path: string; id?: string }> : [];
+  if (!list.length) return [];
+  const paths = list.map((m) => abs(dir, String(m.path)));
+  const missing = paths.filter((p) => !existsSync(p));
+  if (missing.length) throw new Error(`File non trovati: ${missing.join(', ')}`);
+  const probes = await probeMedia(paths);
+  const bad = probes.filter((p) => p.error || (p.mediaType !== 'image' && !p.durationMs));
+  if (bad.length) throw new Error(`Non riesco a leggere: ${bad.map((b) => b.path).join(', ')} (formati: mp4/mov/webm, jpg/png/webp/gif, mp3/wav/m4a)`);
+  const state = ed.store.getState();
+  const taken = new Set(state.assetLibrary.map((a) => a.id));
+  const ids: string[] = [];
+  probes.forEach((p, i) => {
+    let id = list[i].id || basename(p.path);
+    for (let n = 2; taken.has(id) && !list[i].id; n++) id = `${basename(p.path)}-${n}`;
+    taken.add(id);
+    const asset: AssetClip = { id, name: basename(p.path), url: p.path, file: null, durationMs: p.durationMs, mediaType: p.mediaType, intrinsicWidth: p.width, intrinsicHeight: p.height, localPath: p.path };
+    if (state.assetLibrary.some((a) => a.id === id)) ed.store.setState((s) => ({ assetLibrary: s.assetLibrary.map((a) => (a.id === id ? asset : a)) }));
+    else ed.store.getState().addAsset(asset);
+    ids.push(id);
+  });
+  return ids;
+}
+
+function apply(ed: HeadlessEditor, commands: unknown) {
+  if (!Array.isArray(commands) || !commands.length) return undefined;
+  const parsed = parseCommands(commands);
+  if (parsed.some((c) => c.type === 'CUT_TO_BEAT')) throw new Error('CUT_TO_BEAT non è ancora disponibile offline: taglia con UPDATE_CLIP / SPLIT_CLIP sui tempi che vuoi.');
+  const r = ed.apply(parsed);
+  return { applied: r.applied, errors: r.errors, ...(r.warnings.length ? { warnings: r.warnings } : {}), created: r.created };
+}
+
+const result = (file: string, dir: string, ed: HeadlessEditor, extra: Record<string, unknown> = {}): LocalResult => ({
+  text: JSON.stringify({ project: relative(dir, file), ...extra, timeline: summarize(ed.store.getState(), { subtitles: subtitlesOf(ed), missingAssets: ed.missingAssets }) }, null, 1),
+});
+
+export async function runTimelineTool(name: string, dir: string, args: Record<string, unknown>, signal?: AbortSignal, onProgress?: (pct: number) => void): Promise<LocalResult> {
+  try {
+    if (name === 'timeline_create') {
+      const label = String(args.name ?? 'Montaggio');
+      const file = join(dir, '07-montaggio', `${slugify(label)}.vivid.json`);
+      if (existsSync(file)) return { text: `Esiste già ${relative(dir, file)}: usa timeline_edit su quel file o scegli un altro nome.`, isError: true };
+      const ed = openHeadlessProject(emptyProjectFile(label, presetFor(String(args.preset ?? 'portrait-fhd'))), { resolveUrl: () => null, resolveLocal: (p) => p });
+      const imported = await addMedia(ed, dir, args.media);
+      const applied = apply(ed, args.commands);
+      save(ed, file, dir);
+      return result(file, dir, ed, { imported, ...applied });
+    }
+    if (name === 'timeline_edit') {
+      const file = abs(dir, String(args.project ?? ''));
+      if (!existsSync(file)) return { text: `Progetto non trovato: ${String(args.project)}`, isError: true };
+      const ed = open(file);
+      const imported = await addMedia(ed, dir, args.media);
+      const applied = apply(ed, args.commands);
+      if (imported.length || applied) save(ed, file, dir);
+      return result(file, dir, ed, { ...(imported.length ? { imported } : {}), ...applied });
+    }
+    if (name === 'timeline_render') {
+      const file = abs(dir, String(args.project ?? ''));
+      if (!existsSync(file)) return { text: `Progetto non trovato: ${String(args.project)}`, isError: true };
+      const out = args.output ? abs(dir, String(args.output)) : file.replace(/(\.vivid)?\.json$/i, '') + '.mp4';
+      const r = await renderTimeline(file, out, { signal, onProgress });
+      return { text: `Video pronto: ${r.path}\n${(r.durationMs / 1000).toFixed(1)} s, ${Math.round(r.size / 1024)} KB, renderizzato in ${(r.ms / 1000).toFixed(1)} s su questo computer.` };
+    }
+    return { text: `Tool sconosciuto: ${name}`, isError: true };
+  } catch (e) {
+    return { text: e instanceof Error ? e.message : String(e), isError: true };
+  }
+}

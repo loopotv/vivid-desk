@@ -307,8 +307,14 @@ void app.whenReady().then(() => {
   // Packaged builds take the icon from build/icon.icns; in development the Dock would show Electron's.
   if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(join(app.getAppPath(), 'build', 'icon.png'));
   protocol.handle('vdesk-file', async (req) => {
-    try { return await net.fetch(pathToFileURL(urlPath(new URL(req.url))).toString()); }
-    catch { return new Response(null, { status: 404 }); }
+    try {
+      // Range is forwarded so <video> can seek; the CORS header lets the render window draw
+      // local media on a canvas without tainting it (WebCodecs refuses a tainted canvas).
+      const res = await net.fetch(pathToFileURL(urlPath(new URL(req.url))).toString(), { headers: req.headers });
+      const headers = new Headers(res.headers);
+      headers.set('Access-Control-Allow-Origin', '*');
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    } catch { return new Response(null, { status: 404 }); }
   });
   protocol.handle('vdesk-thumb', async (req) => {
     const u = new URL(req.url);
