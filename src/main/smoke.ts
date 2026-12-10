@@ -39,7 +39,7 @@ export async function smoke(win: BrowserWindow, shot: string) {
       { role: 'user', content: [{ type: 'text', text: '(immagine letta con read_file: 18.jpg)' }] },
     ];
     const msg = sandboxPathError(bad, hist, '/Users/x/proj');
-    return bad.length === 2 && msg.includes('- /Users/x/ref 1.png') && msg.includes('- /Users/x/proj/18.jpg') && !msg.includes('real.jpg');
+    return bad.length === 2 && msg.includes('- /Users/x/ref 1.png') && msg.includes(`- ${join('/Users/x/proj', '18.jpg')}`) && !msg.includes('real.jpg');
   });
   await check('write_file', () => tool('write_file', { path: '01-brief/nota.md', content: 'ciao VIVID\nseconda riga\n' }));
   await check('edit_file', () => tool('edit_file', { path: '01-brief/nota.md', old_text: 'seconda', new_text: 'terza' }));
