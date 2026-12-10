@@ -9,7 +9,7 @@ import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
 import { vividStdio } from './agent';
 import { emptyProjectFile, openHeadlessProject } from 'vivid-editor-core';
-import { probeMedia, renderTimeline, samplePixels } from './render-timeline';
+import { alphaBackend, probeMedia, renderTimeline, samplePixels } from './render-timeline';
 import { renderGraphic } from './graphics';
 import { runTimelineTool } from './timeline-tools';
 
@@ -294,8 +294,13 @@ window.__timelines = window.__timelines || {}; window.__timelines['smoke'] = tl;
     const isRed = (p: number[]) => p[0] > 180 && p[1] < 60 && p[2] < 60;
     const isBar = bar[0] < 200 && bar[1] > 180 && bar[2] > 200; // #9be8ff
     const isWhite = title.every((v) => v > 200);
-    if (!isRed(bg) || !isBar || !isWhite || !isRed(early)) throw new Error(`sfondo ${bg} (atteso rosso), barra ${bar} (attesa #9be8ff), titolo ${title} (atteso bianco), titolo a 0 s ${early} (atteso rosso) in ${video}`);
-    return `${g.frames} fotogrammi in ${g.ms} ms, ${Math.round(g.size / 1024)} KB; render: sfondo ${bg}, barra ${bar}, titolo ${title}`;
+    if (!isRed(bg) || !isBar || !isWhite || !isRed(early)) {
+      // Which half failed: the packed file (capture) or the composite (unpack)?
+      const [pc, pm] = await samplePixels(out, 1.5, [[300, 1280], [1080 + 300, 1280]]).catch(() => [[-1], [-1]]);
+      const backend = await alphaBackend().catch((e) => `? ${e}`);
+      throw new Error(`sfondo ${bg} (atteso rosso), barra ${bar} (attesa #9be8ff), titolo ${title} (atteso bianco), titolo a 0 s ${early} (atteso rosso) in ${video} | file grafica: colore barra ${pc}, matte ${pm} | unpack ${backend}`);
+    }
+    return `${g.frames} fotogrammi in ${g.ms} ms, ${Math.round(g.size / 1024)} KB, unpack ${await alphaBackend().catch(() => '?')}; render: sfondo ${bg}, barra ${bar}, titolo ${title}`;
   });
   await check('chat scroll', async () => {
     const r = await win.webContents.executeJavaScript(`(() => {

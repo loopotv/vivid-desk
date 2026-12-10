@@ -12,6 +12,7 @@ declare global {
     vdeskProbe: (paths: string[]) => Promise<Probe[]>;
     vdeskAnalyze: (path: string, name: string, maxSeconds?: number) => Promise<unknown>;
     vdeskSample: (path: string, timeS: number, points: Array<[number, number]>) => Promise<number[][]>;
+    vdeskAlphaBackend: () => 'webgl' | 'cpu';
     vdeskPackGraphic: (job: { width: number; height: number; fps: number; frames: number; packing: AlphaPacking }) => Promise<void>;
   }
 }
@@ -100,6 +101,9 @@ window.vdeskPackGraphic = async ({ width, height, fps, frames, packing }) => {
 };
 
 /** RGB of a few pixels of a local video at one instant (smoke test: what the render really drew). */
+// WebGL is what vivid-render unpacks alpha-packed overlays with (diagnostics)
+window.vdeskAlphaBackend = () => (new OffscreenCanvas(2, 2).getContext('webgl') ? 'webgl' : 'cpu');
+
 window.vdeskSample = (path, timeS, points) => new Promise((done, fail) => {
   const v = document.createElement('video');
   v.muted = true;

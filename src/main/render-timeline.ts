@@ -92,3 +92,10 @@ export async function samplePixels(path: string, timeS: number, points: Array<[n
   try { return await w.webContents.executeJavaScript(`window.vdeskSample(${JSON.stringify(path)}, ${timeS}, ${JSON.stringify(points)})`) as number[][]; }
   finally { if (!w.isDestroyed()) w.destroy(); }
 }
+
+/** 'webgl' or 'cpu': how the render window unpacks alpha-packed overlays (diagnostics). */
+export async function alphaBackend(): Promise<string> {
+  const w = await renderWindow();
+  try { return await w.webContents.executeJavaScript('window.vdeskAlphaBackend()') as string; }
+  finally { if (!w.isDestroyed()) w.destroy(); }
+}
