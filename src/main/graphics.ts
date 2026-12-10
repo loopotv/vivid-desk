@@ -59,16 +59,10 @@ function wire() {
     const job = jobs.get(e.sender.id);
     if (!job) throw new Error('Nessuna grafica in corso per questa finestra.');
     const wc = job.capture.webContents;
-    const before = paintSeq(job.capture);
     await wc.executeJavaScript(`(async () => { await window.__player.renderSeek(${i / job.fps}); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); })()`);
-    // Offscreen windows hand their frames to 'paint' (with alpha); capturePage comes back
-    // empty there on Windows, so it is only the fallback.
-    wc.invalidate();
-    let img = (await nextPaint(job.capture, before, 3000)) ?? await wc.capturePage();
-    const s = img.getSize();
-    if (s.width !== job.width || s.height !== job.height) img = img.resize({ width: job.width, height: job.height, quality: 'best' });
+    const bitmap = await captureFrame(job.capture, job.width, job.height);
     job.onProgress?.(Math.round((100 * (i + 1)) / job.frames));
-    return new Uint8Array(img.toBitmap());
+    return bitmap;
   });
   ipcMain.handle('graphic:save', async (e, bytes: Uint8Array) => {
     const job = jobs.get(e.sender.id);
@@ -102,6 +96,45 @@ async function nextPaint(win: BrowserWindow, after: number, timeoutMs: number): 
   return st.img;
 }
 
+/** One painted frame of the window as it is now, at 1×: from 'paint' (with alpha); capturePage only as fallback. */
+async function grab(win: BrowserWindow, w: number, h: number, js?: string): Promise<NativeImage> {
+  const before = paintSeq(win);
+  if (js) await win.webContents.executeJavaScript(js);
+  win.webContents.invalidate();
+  let img = (await nextPaint(win, before, 3000)) ?? await win.webContents.capturePage();
+  const s = img.getSize();
+  if (s.width !== w || s.height !== h) img = img.resize({ width: w, height: h, quality: 'best' });
+  return img;
+}
+
+/**
+ * The whole width×height frame as BGRA (premultiplied). The OS may keep the hidden window
+ * smaller than the composition (Windows clamps it to the screen, so a 1080×1920 title on a
+ * 1080p screen would be cut): then the page is shifted under the window and the frame is
+ * captured in tiles.
+ */
+async function captureFrame(win: BrowserWindow, width: number, height: number): Promise<Uint8Array> {
+  const [vw, vh] = win.getContentSize();
+  if (vw >= width && vh >= height) return new Uint8Array((await grab(win, width, height, RAF2)).toBitmap());
+  const out = new Uint8Array(width * height * 4);
+  try {
+    for (let ty = 0; ty < height; ty += vh) {
+      for (let tx = 0; tx < width; tx += vw) {
+        const tile = (await grab(win, vw, vh, `(async () => { document.documentElement.style.transform = 'translate(${-tx}px, ${-ty}px)'; ${RAF2_BODY} })()`)).toBitmap();
+        const cw = Math.min(vw, width - tx);
+        for (let y = 0; y < Math.min(vh, height - ty); y++) {
+          out.set(tile.subarray(y * vw * 4, (y * vw + cw) * 4), ((ty + y) * width + tx) * 4);
+        }
+      }
+    }
+  } finally {
+    await win.webContents.executeJavaScript(`document.documentElement.style.transform = ''`);
+  }
+  return out;
+}
+const RAF2_BODY = 'await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));';
+const RAF2 = `(async () => { ${RAF2_BODY} })()`;
+
 /** Load the composition in a hidden, transparent, offscreen window and wait for the HyperFrames runtime. */
 async function openComposition(htmlPath: string, width: number, height: number): Promise<{ win: BrowserWindow; durationS: number }> {
   const win = new BrowserWindow({
@@ -109,6 +142,10 @@ async function openComposition(htmlPath: string, width: number, height: number):
     // Own in-memory session: the network block below must not touch the app's.
     webPreferences: { offscreen: true, backgroundThrottling: false, sandbox: true, contextIsolation: true, partition: 'vdesk-graphics' },
   });
+  // Windows clamps a new window to the screen: ask again (it may still refuse: captureFrame tiles then).
+  // VDESK_TEST_GRAPHIC_VIEW=1024x720 forces a small window, to exercise the tiled capture anywhere.
+  const forced = process.env.VDESK_TEST_GRAPHIC_VIEW?.match(/^(\d+)x(\d+)$/);
+  win.setContentSize(forced ? +forced[1] : width, forced ? +forced[2] : height);
   trackPaints(win);
   // Offline: the composition may not reach the network.
   win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (_d, cb) => cb({ cancel: true }));
@@ -180,15 +217,13 @@ export async function probeGraphicFrame(htmlPath: string, timeS: number, selecto
   const { win } = await openComposition(htmlPath, size.width, size.height);
   try {
     const wc = win.webContents;
-    const before = paintSeq(win);
     const dom = await wc.executeJavaScript(`(async () => { await window.__player.renderSeek(${timeS}); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return 'no ' + ${JSON.stringify(selector)};
       const b = el.getBoundingClientRect(); const cs = getComputedStyle(el);
       return 'el ' + [b.x, b.y, b.width, b.height].map(Math.round) + ' op ' + cs.opacity + ' vis ' + cs.visibility + ' win ' + innerWidth + 'x' + innerHeight + ' dpr ' + devicePixelRatio; })()`);
-    wc.invalidate();
-    const painted = await nextPaint(win, before, 3000);
-    const captured = await wc.capturePage();
-    const count = (img: NativeImage) => { const b = img.toBitmap(); let n = 0; for (let i = 3; i < b.length; i += 4) if (b[i] > 0) n++; return `${img.getSize().width}x${img.getSize().height} opachi ${n}`; };
-    return `${dom} | paint ${painted ? count(painted) : 'nessuno'} (seq ${paintSeq(win)}) | capture ${count(captured)}`;
+    const [vw, vh] = win.getContentSize();
+    const full = await captureFrame(win, size.width, size.height);
+    let n = 0; for (let i = 3; i < full.length; i += 4) if (full[i] > 0) n++;
+    return `${dom} | finestra ${vw}x${vh} | fotogramma ${size.width}x${size.height} opachi ${n}`;
   } finally { win.destroy(); }
 }
