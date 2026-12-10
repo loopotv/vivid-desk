@@ -148,6 +148,48 @@ export async function smoke(win: BrowserWindow, shot: string) {
   await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); localStorage.setItem('fileView', 'grid'); location.reload()`);
   await new Promise((r) => setTimeout(r, 2500));
   // A long chat must scroll inside .scroll, not grow the window's grid row past the viewport.
+  // Offline editing (spike): the web editor exports with WebCodecs (avc1.640028 + AAC-LC, like render.ts).
+  // 10 s of 1080p30 drawn on a canvas and encoded here, in the app's own Chromium: no ffmpeg, no network.
+  await check('webcodecs', async () => {
+    const r = await win.webContents.executeJavaScript(`(async () => {
+      if (typeof VideoEncoder === 'undefined' || typeof AudioEncoder === 'undefined') return { ok: false, info: 'WebCodecs assente' };
+      const W = 1920, H = 1080, FPS = 30, N = 300;
+      const vcfg = { codec: 'avc1.640028', width: W, height: H, bitrate: 8_000_000, framerate: FPS, avc: { format: 'avc' } };
+      const sup = await VideoEncoder.isConfigSupported(vcfg);
+      if (!sup.supported) return { ok: false, info: 'avc1.640028 1080p non supportato' };
+      let vbytes = 0, vchunks = 0, verr = '';
+      const ve = new VideoEncoder({ output: (c) => { vchunks++; vbytes += c.byteLength; }, error: (e) => { verr = e.message; } });
+      ve.configure(vcfg);
+      const cv = new OffscreenCanvas(W, H); const g = cv.getContext('2d');
+      const t0 = performance.now();
+      for (let i = 0; i < N; i++) {
+        g.fillStyle = 'hsl(' + (i * 3) + ' 60% 40%)'; g.fillRect(0, 0, W, H);
+        g.fillStyle = '#fff'; g.font = '900 220px sans-serif'; g.fillText(String(i), 200 + i * 3, 600);
+        const f = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / FPS) });
+        while (ve.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 1));
+        ve.encode(f, { keyFrame: i % 60 === 0 }); f.close();
+      }
+      await ve.flush(); ve.close();
+      const vms = performance.now() - t0;
+      const acfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 };
+      const asup = await AudioEncoder.isConfigSupported(acfg);
+      let achunks = 0, aerr = '';
+      if (asup.supported) {
+        const ae = new AudioEncoder({ output: () => { achunks++; }, error: (e) => { aerr = e.message; } });
+        ae.configure(acfg);
+        const frames = 48000 * 10, block = 4800, data = new Float32Array(block * 2);
+        for (let off = 0; off < frames; off += block) {
+          for (let k = 0; k < block; k++) { const v = Math.sin(2 * Math.PI * 440 * (off + k) / 48000) * .2; data[k] = v; data[block + k] = v; }
+          ae.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: block, numberOfChannels: 2, timestamp: Math.round(off * 1e6 / 48000), data }));
+        }
+        await ae.flush(); ae.close();
+      }
+      const ok = !verr && vchunks === N && asup.supported && !aerr && achunks > 0;
+      return { ok, info: 'H.264 1080p: ' + vchunks + ' frame in ' + Math.round(vms) + ' ms (' + (N / (vms / 1000)).toFixed(0) + ' fps, ' + Math.round(vbytes / 1024) + ' KB)' + (verr ? ' ERR ' + verr : '') + ' | AAC: ' + (asup.supported ? achunks + ' chunk' : 'non supportato') + (aerr ? ' ERR ' + aerr : '') };
+    })()`) as { ok: boolean; info: string };
+    if (!r.ok) throw new Error(r.info);
+    return r.info;
+  });
   await check('chat scroll', async () => {
     const r = await win.webContents.executeJavaScript(`(() => {
       const s = document.querySelector('.scroll'); if (!s) return 'FAIL no .scroll';
