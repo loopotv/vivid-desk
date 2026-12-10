@@ -176,3 +176,43 @@ export function moveInto(project: Project, dir: string, from: string, toDir: str
   relink(project, from, target);
   return target;
 }
+
+/* ---------- files the app itself makes (graphics, retouch marks) ---------- */
+
+/** 05-lavorazione/<sub> in a laid-out project, <sub> at the top of a plain folder. */
+export const ownFolder = (dir: string, sub: string) => (hasLayout(dir) ? join(dir, WORK, sub) : join(dir, sub));
+
+/** Writes bytes under ownFolder(dir, sub) without overwriting anything; returns the path. */
+export function saveOwnFile(dir: string, sub: string, name: string, bytes: Uint8Array): string {
+  const clean = basename(name).replace(/[\\/:*?"<>|]+/g, '-').trim() || 'immagine.png';
+  const target = free(join(ownFolder(dir, sub), clean));
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, bytes);
+  return target;
+}
+
+/**
+ * True when a project folder holds nothing but the layout as applyLayout wrote it:
+ * empty folders, LEGGIMI.md, the blank brand.md and the previz template. Such a
+ * project was created and never used, so it can go.
+ */
+export function isUntouchedLayout(dir: string, name: string): boolean {
+  const expected = new Map<string, Buffer>([
+    ['LEGGIMI.md', Buffer.from(readme(name))],
+    [join('02-brand-kit', 'brand.md'), Buffer.from(BRAND)],
+  ]);
+  const tpl = join(templatesDir(), 'previz');
+  if (existsSync(tpl)) for (const f of readdirSync(tpl)) expected.set(join('04-previz', f), readFileSync(join(tpl, f)));
+  const stack = [''];
+  while (stack.length) {
+    const rel = stack.pop()!;
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const r = join(rel, e.name);
+      if (e.name === '.DS_Store' || e.name === '.vivid-desk.json') continue;
+      if (e.isDirectory()) { stack.push(r); continue; }
+      const want = expected.get(r);
+      if (!want || !want.equals(readFileSync(join(dir, r)))) return false;
+    }
+  }
+  return true;
+}

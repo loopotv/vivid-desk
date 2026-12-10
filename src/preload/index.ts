@@ -17,6 +17,8 @@ const api = {
     unlink: (slug: string) => ipcRenderer.invoke('projects:unlink', slug),
     hasLayout: (slug: string) => ipcRenderer.invoke('projects:hasLayout', slug) as Promise<boolean>,
     applyLayout: (slug: string) => ipcRenderer.invoke('projects:applyLayout', slug) as Promise<string[]>,
+    discardIfEmpty: (slug: string) => ipcRenderer.invoke('projects:discardIfEmpty', slug) as Promise<boolean>,
+    prune: (keep?: string) => ipcRenderer.invoke('projects:prune', keep) as Promise<number>,
   },
   agent: {
     send: (slug: string, text: string, attachments: string[]) => ipcRenderer.invoke('agent:send', slug, text, attachments),
@@ -43,6 +45,13 @@ const api = {
       return () => { ipcRenderer.removeListener('files:changed', l); };
     },
     pathOf: (f: File) => webUtils.getPathForFile(f),
+    images: (slug: string) => ipcRenderer.invoke('files:images', slug) as Promise<Array<{ path: string; name: string; rel: string; mtime: number; size: number }>>,
+    save: (slug: string, sub: 'grafiche' | 'segni', name: string, bytes: Uint8Array) => ipcRenderer.invoke('files:save', slug, sub, name, bytes) as Promise<string>,
+    share: (src: { path?: string; url?: string }) => ipcRenderer.invoke('files:share', src) as Promise<'menu' | 'copied' | 'shown'>,
+    copy: (src: { path?: string; url?: string }) => ipcRenderer.invoke('files:copy', src) as Promise<boolean>,
+  },
+  media: {
+    bytes: (src: { path?: string; url?: string }) => ipcRenderer.invoke('media:bytes', src) as Promise<{ bytes: Uint8Array; type: string }>,
   },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),
   platform: process.platform as string,

@@ -73,6 +73,12 @@ export function saveProject(p: Project) {
   writeFileSync(metaFile(p.slug), JSON.stringify(p, null, 2));
 }
 
+/** A rename that does not move the project to the top of the list. */
+export function saveProjectKeepDate(p: Project) {
+  mkdirSync(projectDir(p.slug), { recursive: true });
+  writeFileSync(metaFile(p.slug), JSON.stringify(p, null, 2));
+}
+
 const slugify = (s: string) =>
   s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'progetto';
 

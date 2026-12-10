@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { Account, AgentEvent, ChatItem, DirEntry, Media, ModelOption, Project, ProjectSummary, Settings } from './types';
+import { base, desk, errText, fileUrl, IMG, isDefaultName, srcOf, thumbUrl, titleFrom } from './util';
+import { Thinking } from './Thinking';
+import { Compare } from './tools/Compare';
+import { Annotate } from './tools/Annotate';
+import { TextStudio } from './tools/TextStudio';
 
-const desk = window.desk;
-/** Paths come from the OS: "/" on macOS, "\\" on Windows. */
-const base = (p: string) => p.split(/[\\/]/).pop() ?? '';
 const REVEAL = desk.platform === 'win32' ? 'Esplora risorse' : desk.platform === 'darwin' ? 'Finder' : 'Cartella';
 
 const TOOL_LABEL: Record<string, string> = {
@@ -28,18 +30,12 @@ function toolHint(name: string, input: unknown): string {
   if ((name === 'Bash' || name === 'run_command') && typeof i.command === 'string') return i.command.length > 70 ? `${i.command.slice(0, 67)}…` : i.command;
   return '';
 }
-const IMG = /\.(png|jpe?g|webp|gif|avif|heic|tiff?)$/i; const VID = /\.(mp4|mov|webm|m4v)$/i; const AUD = /\.(mp3|wav|m4a|aac|ogg)$/i;
+const VID = /\.(mp4|mov|webm|m4v)$/i; const AUD = /\.(mp3|wav|m4a|aac|ogg)$/i;
 const PAGE = /\.html?$/i; const TEXT = /\.(md|txt|json|js|mjs|ts|css|csv|srt|vtt|ya?ml)$/i;
-// "C:\\x\\a.png" → "/C:/x/a.png"; the main process turns it back (urlPath in index.ts).
-const enc = (path: string) => path.replace(/\\/g, '/').replace(/^(?=[A-Za-z]:)/, '/').split('/').map((s, i) => (i === 1 && /^[A-Za-z]:$/.test(s) ? s : encodeURIComponent(s))).join('/');
-const fileUrl = (path: string) => `vdesk-file://local${enc(path)}`;
-const thumbUrl = (path: string, mtime = 0, size = 360) => `vdesk-thumb://local${enc(path)}?s=${size}&m=${Math.round(mtime)}`;
 const localMedia = (path: string, extra: Partial<Media> = {}): Media | null => {
   const kind = IMG.test(path) ? 'image' : VID.test(path) ? 'video' : AUD.test(path) ? 'audio' : PAGE.test(path) ? 'page' : TEXT.test(path) ? 'text' : null;
   return kind ? { url: fileUrl(path), kind, path, ...extra } : null;
 };
-/** Local copy first (it never expires), the remote link as fallback. */
-const srcOf = (m: Media) => (m.path ? fileUrl(m.path) : m.url);
 const fmtSize = (b?: number) => (b === undefined ? '' : b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
 const FINAL_DIR = /[\\/]06-definitivi[\\/]/;
 const isFinal = (p?: string) => !!p && FINAL_DIR.test(p);
@@ -97,16 +93,19 @@ function TextView({ url }: { url: string }) {
   return <pre className="lb-text">{text}</pre>;
 }
 
+export type ToolKind = 'compare' | 'annotate' | 'text';
 interface LightboxProps {
   items: Media[]; index: number; slug?: string; tick: number;
   onIndex: (i: number) => void; onClose: () => void; onUse: (m: Media) => void; onMoved: (from: string, to: string | null) => void;
+  onTool: (kind: ToolKind, m: Media) => void;
 }
-function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved }: LightboxProps) {
+function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved, onTool }: LightboxProps) {
   const m = items[index];
   const [meta, setMeta] = useState('');
   const [sure, setSure] = useState(false);
   const [err, setErr] = useState('');
-  useEffect(() => { setMeta(''); setSure(false); setErr(''); }, [m?.url, m?.path]);
+  const [note, setNote] = useState('');
+  useEffect(() => { setMeta(''); setSure(false); setErr(''); setNote(''); }, [m?.url, m?.path]);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -129,7 +128,13 @@ function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved }
     if (!sure) { setSure(true); return; }
     try { await desk.files.trash(slug, m.path); onMoved(m.path, null); } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
   };
+  const share = async () => {
+    try { const r = await desk.files.share({ path: m.path, url: m.path ? undefined : m.url }); if (r !== 'menu') setNote(r === 'copied' ? 'Copiata negli appunti' : 'Mostrata nella cartella'); }
+    catch (e) { setErr(errText(e)); }
+  };
+  const copy = async () => { try { await desk.files.copy({ path: m.path, url: m.path ? undefined : m.url }); setNote('Copiata negli appunti'); } catch (e) { setErr(errText(e)); } };
   const wide = m.kind === 'page' || m.kind === 'text';
+  const image = m.kind === 'image';
   return (
     <div className="lightbox" onClick={onClose}>
       {index > 0 && <button className="lb-nav lb-prev" onClick={(e) => { e.stopPropagation(); onIndex(index - 1); }} title="Precedente (←)">‹</button>}
@@ -141,6 +146,17 @@ function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved }
         {m.kind === 'page' && <iframe key={`${src}-${tick}`} src={src} className="lb-page" />}
         {m.kind === 'text' && <TextView key={`${src}-${tick}`} url={src} />}
         {m.kind === 'file' && <p className="muted">Anteprima non disponibile.</p>}
+        {(image || m.kind === 'video' || m.kind === 'audio') && (
+          <div className="lb-tools">
+            {image && <button onClick={() => onTool('compare', m)} title="Mettila accanto a un'altra immagine del progetto">◫ Confronta</button>}
+            {image && slug && <button onClick={() => onTool('annotate', m)} title="Segna cosa correggere e mandalo al ritocco">✎ Segna</button>}
+            {image && slug && <button onClick={() => onTool('text', m)} title="Aggiungi titoli e testi e crea una grafica">T Testo</button>}
+            <span className="lb-tools-sep" />
+            <button onClick={() => void share()} title={desk.platform === 'darwin' ? 'Messaggi, AirDrop, Mail, WhatsApp…' : 'Copia negli appunti e mostra il file'}>↗ Condividi</button>
+            {image && <button onClick={() => void copy()} title="Copia l'immagine negli appunti">⧉ Copia</button>}
+            {note && <span className="faint small lb-note">{note}</span>}
+          </div>
+        )}
         <div className="lightbox-bar">
           <span className="lb-name mono" title={m.path ?? m.url}>{name}</span>
           <span className="mono faint">{[meta, fmtSize(m.size), items.length > 1 ? `${index + 1} / ${items.length}` : ''].filter(Boolean).join(' · ')}</span>
@@ -203,6 +219,31 @@ function Item({ item, onOpen }: { item: ChatItem; onOpen: (m: Media) => void }) 
     case 'turn':
       return <div className="turn-sep"><span>{item.credits !== undefined ? `${item.credits.toLocaleString('it-IT')} crediti` : `$${item.costUsd.toFixed(3)}`} · {(item.durationMs / 1000).toFixed(0)} s{item.model ? ` · ${modelName(item.model)}` : ''}</span></div>;
   }
+}
+
+/** What the running turn is doing right now, for the working indicator. */
+function activity(items: ChatItem[]): { label: string; since?: number } {
+  let start = items.length - 1;
+  while (start >= 0 && items[start].kind !== 'user') start--;
+  const since = start >= 0 ? (items[start] as Extract<ChatItem, { kind: 'user' }>).at : undefined;
+  const turn = items.slice(start + 1);
+  const running = [...turn].reverse().find((x): x is Extract<ChatItem, { kind: 'tool' }> => x.kind === 'tool' && x.status === 'running');
+  if (running) return { label: `${label(running.name)}${toolHint(running.name, running.input) ? ` · ${toolHint(running.name, running.input)}` : ''}`, since };
+  const last = turn[turn.length - 1];
+  if (last?.kind === 'text' && last.text) return { label: 'Scrive', since };
+  return { label: turn.length ? 'Sta pensando al prossimo passo' : 'Sta pensando', since };
+}
+
+const ref = (m: Media) => m.path ?? m.assetId ?? m.url;
+/** The message the compare view prepares for "Controllo AI". */
+function compareRequest(a: Media, b: Media): string {
+  return [
+    'Confronta queste due immagini con vivid_compare_product: A è il riferimento (il prodotto vero), B è quella da controllare.',
+    `A: ${ref(a)}`,
+    `B: ${ref(b)}`,
+    '',
+    'Elenca le differenze del prodotto in B rispetto ad A (colori, materiali, ricami e decorazioni, forma, lunghezza, proporzioni, chiusure, scritte e loghi), dalla più evidente, e per ognuna dimmi come la correggeresti con un ritocco. Non correggere ancora niente.',
+  ].join('\n');
 }
 
 let MODEL_NAMES: Record<string, string> = {};
@@ -447,6 +488,8 @@ export function App() {
   const [attachments, setAttachments] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [lightbox, setLightbox] = useState<{ items: Media[]; index: number } | null>(null);
+  const [tool, setTool] = useState<{ kind: ToolKind; m: Media } | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   // Column widths, dragged on the borders like VS Code; saved between sessions.
   const SIDE = 236, GAL = 340, CHAT_MIN = 380;
   const stored = (k: string, d: number) => { const v = Number(localStorage.getItem(k)); return Number.isFinite(v) && v > 0 ? v : d; };
@@ -486,7 +529,14 @@ export function App() {
   const refreshAccount = useCallback(() => { void desk.account().then(setAccount); }, []);
   const refreshProjects = useCallback(() => { void desk.projects.list().then(setProjects); }, []);
 
+  /** Leaving a project that never got a message: it goes (folder untouched → Trash). */
+  const leave = useCallback(async (next: string | null) => {
+    const prev = slugRef.current;
+    if (prev && prev !== next && (await desk.projects.discardIfEmpty(prev).catch(() => false))) refreshProjects();
+  }, [refreshProjects]);
+
   const openProject = useCallback(async (slug: string) => {
+    void leave(slug);
     const p = (await desk.projects.get(slug)) as Project;
     setProject(p); setBusy(!!p.busy); setPerms(p.perms ?? []);
     localStorage.setItem('lastProject', slug);
@@ -495,13 +545,14 @@ export function App() {
   useEffect(() => {
     void desk.settings.get().then((s: Settings) => { setSettings(s); if (!s.hasVividKey) setShowSettings(true); });
     refreshAccount();
-    void desk.projects.list().then((list: ProjectSummary[]) => {
+    // Empty projects left by older versions ("Progetto 04 dic" never used) go first.
+    void desk.projects.prune(localStorage.getItem('lastProject') ?? undefined).catch(() => 0).then(() => desk.projects.list()).then((list: ProjectSummary[]) => {
       setProjects(list);
       const last = localStorage.getItem('lastProject');
       const pick = list.find((p) => p.slug === last) ?? list[0];
       if (pick) void openProject(pick.slug);
     });
-  }, [openProject, refreshAccount]);
+  }, [openProject, refreshAccount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => desk.agent.onEvent((raw) => {
     const e = raw as AgentEvent;
@@ -593,24 +644,36 @@ export function App() {
   const openFolder = async () => {
     const p = (await desk.projects.openFolder()) as Project | null;
     if (!p) return;
+    void leave(p.slug);
     refreshProjects();
     setProject(p); setBusy(false); setPerms([]); setTab('files');
     localStorage.setItem('lastProject', p.slug);
   };
 
+  /**
+   * A new project exists only once it has a first message: until then the screen is
+   * blank, and the first sentence becomes its name (and folder).
+   */
   const newProject = async () => {
-    const name = `Progetto ${new Date().toLocaleDateString('it-IT', { day: '2-digit', month: 'short' })}`;
-    const p = (await desk.projects.create(name)) as Project;
-    refreshProjects();
-    setProject(p); setBusy(false); setPerms([]);
-    localStorage.setItem('lastProject', p.slug);
+    await leave(null);
+    setProject(null); setBusy(false); setPerms([]); setTab('media');
+    localStorage.removeItem('lastProject');
+    requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   const submit = async (text = draft) => {
     const t = text.trim();
     if (!t || busy) return;
     let p = project;
-    if (!p) { p = (await desk.projects.create(t.slice(0, 40))) as Project; setProject(p); refreshProjects(); }
+    if (!p) {
+      p = (await desk.projects.create(titleFrom(t))) as Project;
+      setProject(p); refreshProjects(); localStorage.setItem('lastProject', p.slug);
+    } else if (!p.dir && !p.items.some((x) => x.kind === 'user') && isDefaultName(p.name)) {
+      // An old-style "Progetto 04 dic" gets its name from the first message too.
+      const name = titleFrom(t);
+      void desk.projects.rename(p.slug, name).then(refreshProjects);
+      setProject({ ...p, name });
+    }
     setDraft(''); setAttachments([]); stick.current = true;
     await desk.agent.send(p.slug, t, attachments);
   };
@@ -620,6 +683,13 @@ export function App() {
     void desk.agent.permission(project.slug, requestId, ok);
     setPerms((ps) => ps.filter((x) => x.requestId !== requestId));
     setTimeout(refreshProjects, 100);
+  };
+
+  /** A tool hands the chat a ready message: it waits in the composer, the user reads it and sends it. */
+  const toComposer = (text: string, files: string[]) => {
+    setDraft(text);
+    setAttachments((a) => [...new Set([...a, ...files])]);
+    requestAnimationFrame(() => { const el = composerRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
   };
 
   const useMedia = (m: Media) => {
@@ -690,7 +760,7 @@ export function App() {
           )}
           <div className="thread">
             {project?.items.map((it) => <Item key={it.id} item={it} onOpen={openMedia} />)}
-            {busy && perms.length === 0 && <div className="working"><span /><span /><span /></div>}
+            {busy && perms.length === 0 && <Thinking {...activity(project?.items ?? [])} />}
           </div>
         </div>
 
@@ -717,7 +787,7 @@ export function App() {
           )}
           <div className="composer-row">
             <button className="ghost icon" title="Allega" onClick={async () => { const ps = (await desk.files.pick()) as string[]; setAttachments((a) => [...new Set([...a, ...ps])]); }}>+</button>
-            <textarea value={draft} placeholder="Scrivi a VIVID…" rows={1}
+            <textarea ref={composerRef} value={draft} placeholder={project ? 'Scrivi a VIVID…' : 'Scrivi a VIVID: la prima frase dà il nome al progetto'} rows={1}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />
             {busy
@@ -751,7 +821,18 @@ export function App() {
       </aside>
 
       {dragging && <div className="dropzone"><span>Rilascia per allegare</span></div>}
-      {lightbox && <Lightbox items={lightbox.items} index={lightbox.index} slug={project?.slug} tick={fileTick} onIndex={(index) => setLightbox((lb) => lb && { ...lb, index })} onClose={() => setLightbox(null)} onUse={useMedia} onMoved={(f, t) => void onMoved(f, t)} />}
+      {lightbox && <Lightbox items={lightbox.items} index={lightbox.index} slug={project?.slug} tick={fileTick} onIndex={(index) => setLightbox((lb) => lb && { ...lb, index })} onClose={() => setLightbox(null)} onUse={useMedia} onMoved={(f, t) => void onMoved(f, t)}
+        onTool={(kind, m) => { setLightbox(null); setTool({ kind, m }); }} />}
+      {tool && (
+        <div className="tool-layer">
+          {tool.kind === 'compare' && <Compare slug={project?.slug} left={tool.m} remote={media} onClose={() => setTool(null)}
+            onAsk={(a, b) => { toComposer(compareRequest(a, b), [a.path, b.path].filter((x): x is string => !!x)); setTool(null); }} />}
+          {tool.kind === 'annotate' && project && <Annotate m={tool.m} slug={project.slug} onClose={() => setTool(null)}
+            onSend={(text, files) => { toComposer(text, files); setTool(null); setFileTick((x) => x + 1); }} />}
+          {tool.kind === 'text' && project && <TextStudio m={tool.m} slug={project.slug} onClose={() => { setTool(null); setFileTick((x) => x + 1); }}
+            onUse={(path) => { setAttachments((a) => [...new Set([...a, path])]); setTool(null); setFileTick((x) => x + 1); requestAnimationFrame(() => composerRef.current?.focus()); }} />}
+        </div>
+      )}
       {showSettings && settings && <SettingsPanel settings={settings} onClose={() => setShowSettings(false)} onSaved={(s) => { setSettings(s); refreshAccount(); }} />}
     </div>
   );

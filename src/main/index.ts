@@ -1,14 +1,16 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, Notification, protocol, shell } from 'electron';
-import { statSync, watch, type FSWatcher } from 'node:fs';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, Notification, protocol, shell, ShareMenu } from 'electron';
+import { existsSync, mkdtempSync, readdirSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { join, normalize } from 'node:path';
+import { extname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { answerPermission, approvePendingSpend, isBusy, pendingPermissions, send, stop, type AgentEvent } from './agent';
-import { createProject, listProjects, openFolder, projectDir, readProject, saveProject, unlinkFolder, type Project } from './projects';
+import { createProject, listProjects, openFolder, projectDir, readProject, saveProject, saveProjectKeepDate, unlinkFolder, type Project } from './projects';
 import { getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
 import { isInside, listDir } from './local-tools';
-import { applyLayout, hasLayout, moveInto, promote } from './layout';
+import { sniffImage } from './media';
+import { isDefaultName, titleFrom } from '../shared/title';
+import { applyLayout, hasLayout, isUntouchedLayout, moveInto, promote, saveOwnFile } from './layout';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 let win: BrowserWindow | null = null;
@@ -139,6 +141,114 @@ ipcMain.handle('files:pick', async () => {
   return r.canceled ? [] : r.filePaths;
 });
 ipcMain.handle('files:reveal', (_e, path: string) => shell.showItemInFolder(path));
+
+/* ---------- image tools: compare, marks for the retouch, text on images, share ---------- */
+
+/** A picture the renderer works on: a file of the project, or a VIVID result not downloaded yet. */
+type Src = { path?: string; url?: string };
+async function bytesOf(src: Src): Promise<{ bytes: Buffer; type: string }> {
+  if (src.path) {
+    const bytes = await readFile(src.path);
+    return { bytes, type: sniffImage(bytes) ?? 'application/octet-stream' };
+  }
+  if (!src.url || !/^https?:\/\//.test(src.url)) throw new Error('Nessun file');
+  const api = getSettings().apiUrl; const key = getVividKey();
+  const r = await fetch(src.url, { headers: src.url.startsWith(api) && key ? { 'X-API-Key': key } : {}, signal: AbortSignal.timeout(120_000) });
+  if (!r.ok) throw new Error(`Download ${r.status}`);
+  const bytes = Buffer.from(await r.arrayBuffer());
+  return { bytes, type: sniffImage(bytes) ?? (r.headers.get('content-type') ?? '').split(';')[0] };
+}
+/** A local path for sharing: the file itself, or a temporary copy of a remote result. */
+async function localCopy(src: Src): Promise<string> {
+  if (src.path) return src.path;
+  const { bytes, type } = await bytesOf(src);
+  const ext = ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'video/mp4': '.mp4', 'audio/mpeg': '.mp3' } as Record<string, string>)[type] ?? (extname(new URL(src.url!).pathname) || '.bin');
+  const dir = mkdtempSync(join(app.getPath('temp'), 'vivid-share-'));
+  const p = join(dir, `vivid${ext}`);
+  writeFileSync(p, bytes);
+  return p;
+}
+
+ipcMain.handle('media:bytes', async (_e, src: Src) => { const { bytes, type } = await bytesOf(src); return { bytes: new Uint8Array(bytes), type }; });
+
+/** Every image of the project, newest first (compare picker). */
+ipcMain.handle('files:images', (_e, slug: string) => {
+  const root = projectDir(slug);
+  const out: { path: string; name: string; rel: string; mtime: number; size: number }[] = [];
+  const stack = [root];
+  while (stack.length && out.length < 600) {
+    const d = stack.pop()!;
+    let entries: import('node:fs').Dirent[];
+    try { entries = readdirSync(d, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const p = join(d, e.name);
+      if (e.isDirectory()) { stack.push(p); continue; }
+      if (!/\.(png|jpe?g|webp|gif|avif|heic)$/i.test(e.name)) continue;
+      try { const st = statSync(p); out.push({ path: p, name: e.name, rel: relative(root, p).split(sep).join('/'), mtime: st.mtimeMs, size: st.size }); } catch { /* gone */ }
+    }
+  }
+  return out.sort((a, b) => b.mtime - a.mtime);
+});
+
+/** Saves what an image tool made (graphic, marked copy, mask) inside the project; returns the path. */
+ipcMain.handle('files:save', (_e, slug: string, sub: 'grafiche' | 'segni', name: string, bytes: Uint8Array) => {
+  if (sub !== 'grafiche' && sub !== 'segni') throw new Error('Cartella non ammessa');
+  return saveOwnFile(projectDir(slug), sub, name, bytes);
+});
+
+/** macOS: the system share sheet (Messaggi, AirDrop, Mail, WhatsApp…). Elsewhere: copy to the clipboard and show the file. */
+ipcMain.handle('files:share', async (_e, src: Src) => {
+  const p = await localCopy(src);
+  if (process.platform === 'darwin') {
+    new ShareMenu({ filePaths: [p] }).popup({ window: win ?? undefined });
+    return 'menu';
+  }
+  const img = nativeImage.createFromBuffer(await readFile(p));
+  if (!img.isEmpty()) clipboard.writeImage(img);
+  shell.showItemInFolder(p);
+  return img.isEmpty() ? 'shown' : 'copied';
+});
+ipcMain.handle('files:copy', async (_e, src: Src) => {
+  const { bytes } = await bytesOf(src);
+  const img = nativeImage.createFromBuffer(bytes);
+  if (img.isEmpty()) throw new Error('Formato non copiabile');
+  clipboard.writeImage(img);
+  return true;
+});
+
+/**
+ * A project made and never used goes (to the Trash, recoverable): no message, and its
+ * folder holds only the untouched layout. Opened folders are never removed, only forgotten
+ * when they are empty of chat.
+ */
+async function discardIfEmpty(slug: string): Promise<boolean> {
+  if (isBusy(slug)) return false;
+  const p = open.get(slug) ?? readProject(slug);
+  if (!p || p.items.length > 0) return false;
+  if (p.dir) return false;
+  const dir = projectDir(slug);
+  if (!existsSync(dir) || !isUntouchedLayout(dir, p.name)) return false;
+  await shell.trashItem(dir);
+  open.delete(slug);
+  return true;
+}
+ipcMain.handle('projects:discardIfEmpty', (_e, slug: string) => discardIfEmpty(slug));
+/**
+ * Startup: clear the empty projects left behind by older versions, and give the
+ * used ones still called "Progetto 04 dic" the name of their first message.
+ */
+ipcMain.handle('projects:prune', async (_e, keep?: string) => {
+  let n = 0;
+  for (const s of listProjects()) {
+    if (s.slug !== keep && (await discardIfEmpty(s.slug).catch(() => false))) { n++; continue; }
+    if (s.dir || !isDefaultName(s.name) || isBusy(s.slug)) continue;
+    const p = open.get(s.slug) ?? readProject(s.slug);
+    const first = p?.items.find((x) => x.kind === 'user');
+    if (p && first?.kind === 'user' && first.text.trim()) { p.name = titleFrom(first.text); p.updatedAt = s.updatedAt; saveProjectKeepDate(p); }
+  }
+  return n;
+});
 ipcMain.handle('url:open', (_e, url: string) => shell.openExternal(url));
 
 /** Test hook: VDESK_TEST_PROMPT=<text> [VDESK_SHOT=<png>] runs one turn in a fresh project, logs events, screenshots, quits. */
@@ -171,7 +281,11 @@ async function selfTest(prompt: string) {
   if (process.env.VDESK_SHOT_FILES) { await win!.webContents.executeJavaScript(`[...document.querySelectorAll('.tabs button')][1]?.click(); setTimeout(() => document.querySelector('.fname')?.click(), 300); setTimeout(() => document.querySelectorAll('.fname')[1]?.click(), 900)`); await new Promise((r) => setTimeout(r, 1500)); }
   if (process.env.VDESK_SHOT_JS) {
     // Steps separated by ";;", 1.2 s apart (click a tab, a folder, a file…).
-    for (const step of process.env.VDESK_SHOT_JS.split(';;')) { await win!.webContents.executeJavaScript(step).catch((e) => console.log('shot js', e)); await new Promise((r) => setTimeout(r, 1200)); }
+    // A step "SHOT:<png>" captures the window at that point.
+    for (const step of process.env.VDESK_SHOT_JS.split(';;')) {
+      if (step.startsWith('SHOT:')) { writeFileSync(step.slice(5).trim(), (await win!.webContents.capturePage()).toPNG()); continue; }
+      await win!.webContents.executeJavaScript(step).catch((e) => console.log('shot js', e)); await new Promise((r) => setTimeout(r, 1200));
+    }
     await new Promise((r) => setTimeout(r, Number(process.env.VDESK_SHOT_WAIT ?? 0)));
   }
   if (process.env.VDESK_SHOT) writeFileSync(process.env.VDESK_SHOT, (await win!.webContents.capturePage()).toPNG());
@@ -186,6 +300,7 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'vdesk-thumb', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 const thumbs = new Map<string, Buffer>();
+const IMAGE_FILE = /\.(png|jpe?g|webp|gif|avif|heic|heif|bmp|tiff?)$/i;
 /** URL path → file path: "/Users/x/a.png" on macOS, "/C:/x/a.png" → "C:/x/a.png" on Windows. */
 const urlPath = (u: URL) => { const p = decodeURIComponent(u.pathname); return /^\/[A-Za-z]:/.test(p) ? normalize(p.slice(1)) : p; }; // backslashes for Windows' native APIs
 void app.whenReady().then(() => {
@@ -201,21 +316,27 @@ void app.whenReady().then(() => {
       const key = `${path}|${statSync(path).mtimeMs}|${size}`;
       let buf = thumbs.get(key);
       if (!buf) {
-        // Shell thumbnail first (QuickLook / Windows Explorer, also covers video); images fall back to a plain resize.
+        // Images: decode the bytes first. QuickLook trusts the extension, so a PNG saved as
+        // .jpg comes back as the generic "JPEG" icon instead of a picture. Videos and the
+        // formats the decoder refuses (HEIC, AVIF…) go to the shell thumbnail.
+        const isImage = IMAGE_FILE.test(path);
+        const bytes = isImage ? await readFile(path) : null;
         let img: Electron.NativeImage | null = null;
-        try { img = await nativeImage.createThumbnailFromPath(path, { width: size, height: size }); } catch { /* no shell thumbnail */ }
-        if (!img || img.isEmpty()) {
-          // From the bytes: createFromPath comes back empty on Windows for some paths.
-          const bytes = await readFile(path);
+        if (bytes) {
           const full = nativeImage.createFromBuffer(bytes);
-          if (full.isEmpty()) {
-            // Last resort for images the decoder refuses: the file itself, the <img> scales it.
-            const mime = ({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif' } as Record<string, string>)[path.split('.').pop()!.toLowerCase()];
-            if (!mime) throw new Error('no thumbnail');
-            return new Response(new Uint8Array(bytes), { headers: { 'content-type': mime, 'cache-control': 'max-age=3600' } });
+          if (!full.isEmpty()) {
+            const { width, height } = full.getSize();
+            img = width >= height ? full.resize({ width: Math.min(size, width), quality: 'good' }) : full.resize({ height: Math.min(size, height), quality: 'good' });
           }
-          const { width, height } = full.getSize();
-          img = width >= height ? full.resize({ width: Math.min(size, width) }) : full.resize({ height: Math.min(size, height) });
+        }
+        if (!img) {
+          try { img = await nativeImage.createThumbnailFromPath(path, { width: size, height: size }); } catch { /* no shell thumbnail */ }
+        }
+        if (!img || img.isEmpty()) {
+          // Last resort for images: the file itself with its real type, the <img> scales it.
+          const mime = bytes && sniffImage(bytes);
+          if (!bytes || !mime) throw new Error('no thumbnail');
+          return new Response(new Uint8Array(bytes), { headers: { 'content-type': mime, 'cache-control': 'max-age=3600' } });
         }
         buf = img.toJPEG(80);
         if (thumbs.size > 800) thumbs.delete(thumbs.keys().next().value!);

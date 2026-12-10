@@ -65,3 +65,15 @@ export async function resolveKind(m: Omit<Media, 'kind'> & { hint?: string }): P
     return { ...rest, kind: 'file' };
   }
 }
+
+/** The real image type from the first bytes, whatever the extension says. */
+export function sniffImage(b: Uint8Array): string | null {
+  const at = (i: number, s: string) => [...s].every((c, k) => b[i + k] === c.charCodeAt(0));
+  if (b[0] === 0x89 && at(1, 'PNG')) return 'image/png';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+  if (at(0, 'GIF8')) return 'image/gif';
+  if (at(4, 'ftyp') && (at(8, 'avif') || at(8, 'avis'))) return 'image/avif';
+  if (at(4, 'ftyp') && /^(heic|heix|mif1|msf1)$/.test(String.fromCharCode(...b.subarray(8, 12)))) return 'image/heic';
+  return null;
+}

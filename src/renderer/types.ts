@@ -1,6 +1,6 @@
 import type { DeskApi } from '../preload/index';
 
-export interface Media { url: string; kind: 'image' | 'video' | 'audio' | 'file' | 'page' | 'text'; assetId?: string; path?: string; tool?: string; size?: number }
+export interface Media { url: string; kind: 'image' | 'video' | 'audio' | 'file' | 'page' | 'text'; assetId?: string; path?: string; tool?: string; size?: number; /** Picker only: modification time and path inside the project. */ mtime?: number; rel?: string }
 export type ChatItem =
   | { kind: 'user'; id: string; text: string; attachments: string[]; at: number }
   | { kind: 'text'; id: string; text: string }
