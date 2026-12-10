@@ -42,7 +42,9 @@ export async function smoke(win: BrowserWindow, shot: string) {
   const img = join(dir, '05-lavorazione', 'immagini', 'prova immagine.png');
   await check('png', () => {
     mkdirSync(join(dir, '05-lavorazione', 'immagini'), { recursive: true });
-    const red = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANBAEB0n6kXAAAAABJRU5ErkJggg==').resize({ width: 256, height: 256 });
+    const red = nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGN4oGAARAwQCgAkDgTBbmg9sgAAAABJRU5ErkJggg==').resize({ width: 256, height: 256 });
+    // A valid PNG: Windows' decoder refuses a bad checksum, macOS lets it through.
+    if (red.isEmpty()) throw new Error('test PNG did not decode');
     writeFileSync(img, red.toPNG());
     return existsSync(img);
   });
