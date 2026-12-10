@@ -304,6 +304,8 @@ const IMAGE_FILE = /\.(png|jpe?g|webp|gif|avif|heic|heif|bmp|tiff?)$/i;
 /** URL path → file path: "/Users/x/a.png" on macOS, "/C:/x/a.png" → "C:/x/a.png" on Windows. */
 const urlPath = (u: URL) => { const p = decodeURIComponent(u.pathname); return /^\/[A-Za-z]:/.test(p) ? normalize(p.slice(1)) : p; }; // backslashes for Windows' native APIs
 void app.whenReady().then(() => {
+  // Packaged builds take the icon from build/icon.icns; in development the Dock would show Electron's.
+  if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(join(app.getAppPath(), 'build', 'icon.png'));
   protocol.handle('vdesk-file', async (req) => {
     try { return await net.fetch(pathToFileURL(urlPath(new URL(req.url))).toString()); }
     catch { return new Response(null, { status: 404 }); }
