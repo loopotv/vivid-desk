@@ -9,10 +9,24 @@ import { emptyProjectFile, openHeadlessProject, type AssetClip, type HeadlessEdi
 import { parseCommands } from 'vivid-mcp/dist/commands-schema.js';
 import { analysisSecondsFor, presetFor, subtitlesOf, summarize } from 'vivid-mcp/dist/editor.js';
 import { analyzeAudio, probeMedia, renderTimeline } from './render-timeline';
+import { compositionSize, renderGraphic } from './graphics';
 import type { LocalResult, LocalToolDef } from './local-tools';
 
 const MEDIA = { type: 'array', description: 'Local files to add to the project library: video, images, music/voice (mp3, wav, m4a). Paths relative to the project folder or absolute. ADD_CLIP refers to them by id (default: the file name).', items: { type: 'object', properties: { path: { type: 'string' }, id: { type: 'string' } }, required: ['path'] } };
 const COMMANDS = { type: 'array', description: 'Editing commands, exactly the format of vivid_edit_timeline: [{ "type": "ADD_CLIP", "payload": { "assetId": "…" } }, …]. Ids of clips, texts and objects come back in the result.', items: { type: 'object', properties: { type: { type: 'string' }, payload: { type: 'object' } }, required: ['type', 'payload'] } };
+
+const GRAPHIC_DESCRIPTION = [
+  'Render a motion graphic (title card, lower third, price tag, logo end card, animated text, kinetic type) written as a HyperFrames composition into a video overlay WITH TRANSPARENCY, on this computer, offline, no credits; with project it is also added to that timeline above the footage.',
+  'Write the composition first with write_file as <folder>/index.html (e.g. 07-montaggio/grafiche/titolo/index.html). Contract:',
+  '1) one root element <div id="root" data-composition-id="<id>" data-width="<W>" data-height="<H>" data-start="0" data-duration="<seconds>">, W×H = the timeline size (portrait-fhd 1080×1920, square 1080×1080, social 864×1080, landscape-fhd 1920×1080);',
+  '2) html, body and #root with background: transparent (only what you draw is opaque: for a full-screen card give #root a background);',
+  '3) <script src="assets/gsap.min.js"></script> in <head> and <script src="assets/hyperframe.runtime.iife.js"></script> as the last element of <body>: Desk puts both files there, never use a CDN (no network);',
+  '4) every timed element has class="clip" (CSS: .clip{position:absolute;inset:0;visibility:hidden}), data-start, data-duration (seconds) and data-track-index;',
+  '5) animate with ONE paused GSAP timeline, built at load and registered: const tl = gsap.timeline({ paused: true }); …tweens…; window.__timelines = window.__timelines || {}; window.__timelines["<id>"] = tl;',
+  '6) everything visible is a function of the timeline time: no Date.now, Math.random, timers, repeat:-1, fetch; never tween display/visibility on a .clip (animate a child); keep text inside the central 80% of the frame;',
+  '7) fonts: the system ones, or @font-face to a file inside the composition folder.',
+  'The result is <name>.alpha-right.mp4 (portrait) or .alpha-below.mp4 (landscape/square): colour and transparency packed side by side. It plays oddly in a normal player, that is expected: only the timeline reads it. Add it to another project with timeline_edit media + ADD_CLIP { assetId, startMs, trackId: "V2" }.',
+].join(' ');
 
 export const TIMELINE_TOOLS: LocalToolDef[] = [
   {
@@ -29,6 +43,21 @@ export const TIMELINE_TOOLS: LocalToolDef[] = [
     name: 'timeline_render',
     description: 'Render an offline timeline project to MP4 on this computer (H.264 + AAC, short side 1080 px), with the same renderer as the vividai.tv editor. Writes 07-montaggio/<name>.mp4 unless output is given. Free, works offline; takes about the length of the video or less.',
     parameters: { type: 'object', properties: { project: { type: 'string' }, output: { type: 'string' } }, required: ['project'] },
+  },
+  {
+    name: 'graphic_render',
+    description: GRAPHIC_DESCRIPTION,
+    parameters: {
+      type: 'object',
+      properties: {
+        composition: { type: 'string', description: 'The composition folder (or its index.html), e.g. 07-montaggio/grafiche/titolo' },
+        project: { type: 'string', description: 'Optional .vivid.json: the graphic is added to it as an overlay' },
+        startMs: { type: 'number', description: 'Where the overlay starts in the timeline (default 0)' },
+        trackId: { type: 'string', description: 'Overlay track (default V2: above the footage on V1)' },
+        output: { type: 'string', description: 'Optional output path; default next to the composition folder' },
+      },
+      required: ['composition'],
+    },
   },
 ];
 
@@ -144,6 +173,28 @@ export async function runTimelineTool(name: string, dir: string, args: Record<st
       const out = args.output ? abs(dir, String(args.output)) : file.replace(/(\.vivid)?\.json$/i, '') + '.mp4';
       const r = await renderTimeline(file, out, { signal, onProgress });
       return { text: `Video pronto: ${r.path}\n${(r.durationMs / 1000).toFixed(1)} s, ${Math.round(r.size / 1024)} KB, renderizzato in ${(r.ms / 1000).toFixed(1)} s su questo computer.` };
+    }
+    if (name === 'graphic_render') {
+      let html = abs(dir, String(args.composition ?? ''));
+      if (!/\.html?$/i.test(html)) html = join(html, 'index.html');
+      if (!existsSync(html)) return { text: `Composizione non trovata: ${relative(dir, html)} (scrivila prima con write_file)`, isError: true };
+      const folder = dirname(html);
+      const probeSize = compositionSize(readFileSync(html, 'utf8'));
+      const packing = probeSize && probeSize.height > probeSize.width ? 'right' : 'below';
+      const out = args.output ? abs(dir, String(args.output)) : join(dirname(folder), `${basename(folder)}.alpha-${packing}.mp4`);
+      if (!/\.alpha-(right|below)\.mp4$/i.test(out)) return { text: `output deve finire con .alpha-${packing}.mp4 (il nome dice alla timeline che il file ha la trasparenza)`, isError: true };
+      const g = await renderGraphic(html, out, { signal, onProgress });
+      const lines = [`Grafica pronta: ${relative(dir, g.path)}`, `${g.width}×${g.height}, ${(g.durationMs / 1000).toFixed(1)} s, ${g.frames} fotogrammi, ${Math.round(g.size / 1024)} KB, in ${(g.ms / 1000).toFixed(1)} s.`];
+      if (args.project) {
+        const file = abs(dir, String(args.project));
+        if (!existsSync(file)) return { text: `${lines.join('\n')}\nProgetto non trovato: ${String(args.project)}`, isError: true };
+        const ed = open(file);
+        const [assetId] = await addMedia(ed, dir, [{ path: g.path }]);
+        const applied = await apply(ed, dir, [{ type: 'ADD_CLIP', payload: { assetId, startMs: Number(args.startMs ?? 0), trackId: String(args.trackId ?? 'V2') } }]);
+        save(ed, file, dir);
+        return result(file, dir, ed, { graphic: lines.join(' '), imported: [assetId], ...applied });
+      }
+      return { text: lines.join('\n') };
     }
     return { text: `Tool sconosciuto: ${name}`, isError: true };
   } catch (e) {
