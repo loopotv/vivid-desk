@@ -1,6 +1,6 @@
 {
   "name": "vivid-desk",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "VIVID Desk: desktop studio for e-commerce content with VIVID (agent + project folder)",
   "main": "out/main/index.mjs",
