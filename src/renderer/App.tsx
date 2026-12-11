@@ -5,6 +5,7 @@ import { Thinking } from './Thinking';
 import { Compare } from './tools/Compare';
 import { Annotate } from './tools/Annotate';
 import { TextStudio } from './tools/TextStudio';
+import { showsResults } from '../shared/results';
 
 const REVEAL = desk.platform === 'win32' ? 'Esplora risorse' : desk.platform === 'darwin' ? 'Finder' : 'Cartella';
 
@@ -193,7 +194,7 @@ function ToolRow({ item, onOpen }: { item: Extract<ChatItem, { kind: 'tool' }>; 
           {item.output && <><div className="tool-label">risultato</div><pre>{prettyJson(item.output)}</pre></>}
         </div>
       )}
-      {!!item.media?.length && (
+      {!!item.media?.length && showsResults(item.name) && (
         <div className="tool-media">{item.media.map((m) => <MediaThumb key={m.url} m={m} onOpen={onOpen} />)}</div>
       )}
     </div>
@@ -609,7 +610,8 @@ export function App() {
 
   const media = useMemo(() => {
     const all: Media[] = [];
-    for (const it of project?.items ?? []) if (it.kind === 'tool' && it.media) all.push(...it.media);
+    // Older chats may still hold catalogue lookups saved as results: leave them out.
+    for (const it of project?.items ?? []) if (it.kind === 'tool' && it.media && showsResults(it.name)) all.push(...it.media);
     const seen = new Set<string>();
     return all.reverse().filter((m) => (seen.has(m.url) ? false : (seen.add(m.url), true)));
   }, [project?.items]);

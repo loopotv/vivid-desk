@@ -12,6 +12,7 @@ import { projectDir, saveProject } from './projects';
 import { engineOf, getAnthropicKey, getSettings, getVividKey, VIVID_PREFIX } from './settings';
 import { projectContext, systemPrompt } from './prompt';
 import { extractMedia, resolveKind } from './media';
+import { showsResults } from '../shared/results';
 import { isInside, resolveIn } from './local-tools';
 import { closeTurn, runVividTurn, transcript, type ChatMessage, type ChatPart, type StdioConfig } from './vivid-engine';
 import { app, nativeImage } from 'electron';
@@ -342,7 +343,7 @@ function finishTool(project: Project, push: (i: ChatItem) => void, item: ToolIte
     if (path) { push({ ...next, media: [{ url: '', kind: 'video', path, tool: 'timeline_render' }] }); saveProject(project); }
     return;
   }
-  if (status !== 'done' || !item.name.startsWith('vivid_')) return;
+  if (status !== 'done' || !item.name.startsWith('vivid_') || !showsResults(item.name)) return;
   const found = extractMedia(item.name, out);
   if (!found.length) return;
   void Promise.all(found.map(resolveKind)).then(async (media) => {
