@@ -142,6 +142,39 @@ ipcMain.handle('files:pick', async () => {
 });
 ipcMain.handle('files:reveal', (_e, path: string) => shell.showItemInFolder(path));
 
+/**
+ * Files copied in Finder / Explorer: the clipboard holds their paths, not their bytes.
+ * Read synchronously so the paste handler can still decide whether to block the text paste.
+ */
+function clipboardPaths(): string[] {
+  const out: string[] = [];
+  try {
+    if (process.platform === 'darwin') {
+      const plist = clipboard.readBuffer('NSFilenamesPboardType').toString('utf8');
+      for (const m of plist.matchAll(/<string>([^<]+)<\/string>/g)) out.push(m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
+      if (!out.length) {
+        const url = clipboard.read('public.file-url');
+        if (url.startsWith('file://')) out.push(fileURLToPath(url));
+      }
+    } else if (process.platform === 'win32') {
+      const raw = clipboard.readBuffer('FileNameW').toString('utf16le').replace(/\0+$/, '');
+      if (raw) out.push(raw);
+    }
+  } catch { /* nothing usable */ }
+  return out.filter((p) => existsSync(p));
+}
+ipcMain.on('files:clipPaths', (e) => { e.returnValue = clipboardPaths(); });
+
+/**
+ * An image with no file behind it (a screenshot pasted, a picture dragged from a browser):
+ * saved inside the project, under allegati/, or in the app's own folder before the project exists.
+ */
+ipcMain.handle('files:attachBytes', (_e, slug: string | null, name: string, bytes: Uint8Array) => {
+  if (bytes.byteLength > 200 * 1024 * 1024) throw new Error('File troppo grande');
+  const dir = slug ? projectDir(slug) : join(app.getPath('userData'), 'allegati');
+  return saveOwnFile(dir, slug ? 'allegati' : '', name, bytes);
+});
+
 /* ---------- image tools: compare, marks for the retouch, text on images, share ---------- */
 
 /** A picture the renderer works on: a file of the project, or a VIVID result not downloaded yet. */

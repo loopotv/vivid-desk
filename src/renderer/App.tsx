@@ -698,15 +698,48 @@ export function App() {
     setLightbox(null);
   };
 
+  const attach = (paths: string[]) => { if (paths.length) setAttachments((a) => [...new Set([...a, ...paths])]); };
+
+  /** Files with a path on disk are attached as they are; bytes with no file behind them are saved first. */
+  const attachFiles = async (files: File[]) => {
+    const out: string[] = [];
+    for (const [i, f] of files.entries()) {
+      const path = desk.files.pathOf(f);
+      if (path) { out.push(path); continue; }
+      if (!f.size) continue;
+      const ext = f.name.match(/\.[a-z0-9]{2,5}$/i)?.[0] ?? `.${(f.type.split('/')[1] || 'bin').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '')}`;
+      const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+      const name = f.name && f.name !== `image${ext}` ? f.name : `incollata-${stamp}${files.length > 1 ? `-${i + 1}` : ''}${ext}`;
+      try { out.push(await desk.files.attachBytes(project?.slug ?? null, name, new Uint8Array(await f.arrayBuffer()))); } catch (err) { console.warn('attach', err); }
+    }
+    attach(out);
+    if (out.length) requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault(); setDragging(false);
     if (isInternalDrag(e)) return;
-    const paths = Array.from(e.dataTransfer.files).map((f) => desk.files.pathOf(f)).filter(Boolean);
-    setAttachments((a) => [...new Set([...a, ...paths])]);
+    void attachFiles(Array.from(e.dataTransfer.files));
+  };
+
+  /**
+   * Paste: files copied in Finder/Explorer arrive as paths, a screenshot or a copied picture as
+   * bytes. Text, including text copied with a picture of itself (Word, Excel), pastes as text.
+   */
+  const onPaste = (e: React.ClipboardEvent) => {
+    const t = e.target as HTMLElement;
+    if ((t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable) && t !== composerRef.current) return;
+    const fromOs = desk.files.clipPaths();
+    if (fromOs.length) { e.preventDefault(); attach(fromOs); return; }
+    const files = Array.from(e.clipboardData.items).filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter((f): f is File => !!f);
+    if (!files.length) return;
+    if (e.clipboardData.getData('text/plain').trim()) return;
+    e.preventDefault();
+    void attachFiles(files);
   };
 
   return (
-    <div className={`app ${wide ? 'wide' : ''} ${resizing ? 'resizing' : ''}`} style={{ gridTemplateColumns: `${sideW}px minmax(${CHAT_MIN}px, 1fr) ${galW}px` }} onDragOver={(e) => { e.preventDefault(); if (!isInternalDrag(e)) setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop}>
+    <div className={`app ${wide ? 'wide' : ''} ${resizing ? 'resizing' : ''}`} style={{ gridTemplateColumns: `${sideW}px minmax(${CHAT_MIN}px, 1fr) ${galW}px` }} onDragOver={(e) => { e.preventDefault(); if (!isInternalDrag(e)) setDragging(true); }} onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }} onDrop={onDrop} onPaste={onPaste}>
       <div className="splitter" style={{ left: sideW - 3 }} onPointerDown={startResize('side')} onDoubleClick={() => { const [s, g] = fit(SIDE, galW); setSideW(s); setGalW(g); }} title="Trascina per allargare · doppio clic: misura iniziale" />
       <div className="splitter" style={{ right: galW - 3 }} onPointerDown={startResize('gal')} onDoubleClick={() => { const [s, g] = fit(sideW, GAL); setSideW(s); setGalW(g); }} title="Trascina per allargare · doppio clic: misura iniziale" />
       <aside className="side">
@@ -786,7 +819,7 @@ export function App() {
             <div className="attach-list">{attachments.map((a) => <span key={a} className="chip" title={a}>{base(a)}<button onClick={() => setAttachments((x) => x.filter((y) => y !== a))}>×</button></span>)}</div>
           )}
           <div className="composer-row">
-            <button className="ghost icon" title="Allega" onClick={async () => { const ps = (await desk.files.pick()) as string[]; setAttachments((a) => [...new Set([...a, ...ps])]); }}>+</button>
+            <button className="ghost icon" title="Allega file (puoi anche trascinarli qui o incollarli con ⌘V)" onClick={async () => { attach((await desk.files.pick()) as string[]); }}>+</button>
             <textarea ref={composerRef} value={draft} placeholder={project ? 'Scrivi a VIVID…' : 'Scrivi a VIVID: la prima frase dà il nome al progetto'} rows={1}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />

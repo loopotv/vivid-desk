@@ -45,6 +45,8 @@ const api = {
       return () => { ipcRenderer.removeListener('files:changed', l); };
     },
     pathOf: (f: File) => webUtils.getPathForFile(f),
+    clipPaths: () => ipcRenderer.sendSync('files:clipPaths') as string[],
+    attachBytes: (slug: string | null, name: string, bytes: Uint8Array) => ipcRenderer.invoke('files:attachBytes', slug, name, bytes) as Promise<string>,
     images: (slug: string) => ipcRenderer.invoke('files:images', slug) as Promise<Array<{ path: string; name: string; rel: string; mtime: number; size: number }>>,
     save: (slug: string, sub: 'grafiche' | 'segni', name: string, bytes: Uint8Array) => ipcRenderer.invoke('files:save', slug, sub, name, bytes) as Promise<string>,
     share: (src: { path?: string; url?: string }) => ipcRenderer.invoke('files:share', src) as Promise<'menu' | 'copied' | 'shown'>,
