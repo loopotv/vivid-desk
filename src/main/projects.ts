@@ -38,6 +38,13 @@ export interface Project {
   pastMedia?: Media[];
   /** Chats closed with "Nuova chat" (archived in .vivid-desk-chats/). */
   chats?: number;
+  /**
+   * The Agent SDK reports total_cost_usd for the whole session, resumed turns included: the cost of
+   * one turn is that total minus the one the previous turn reported (same session id).
+   */
+  claudeSession?: { id: string; usd: number };
+  /** 2 = costUsd and the turn rows hold per-turn costs (0.7.1 and earlier summed the session totals). */
+  costVersion?: number;
 }
 
 /** Credits of the generations billed in this project. */
@@ -63,9 +70,50 @@ function readMetaIn(dir: string): Project | null {
     const file = join(dir, f);
     if (!existsSync(file)) continue;
     const p = parseMeta(readFileSync(file, 'utf8'));
-    if (p) { if (f === BAK) console.warn(`vivid-desk: ${join(dir, META)} non leggibile, uso la copia ${BAK}`); return p; }
+    if (p) {
+      if (f === BAK) console.warn(`vivid-desk: ${join(dir, META)} non leggibile, uso la copia ${BAK}`);
+      if ((p.costVersion ?? 0) < 2) fixClaudeCosts(p, archivedChats(dir));
+      return p;
+    }
   }
   return null;
+}
+
+function archivedChats(dir: string): ChatItem[][] {
+  const at = join(dir, '.vivid-desk-chats');
+  if (!existsSync(at)) return [];
+  const out: ChatItem[][] = [];
+  for (const f of readdirSync(at).filter((x) => x.endsWith('.json'))) {
+    try { const c = JSON.parse(readFileSync(join(at, f), 'utf8')) as { items?: ChatItem[] }; if (Array.isArray(c.items)) out.push(c.items); } catch { /* an unreadable archive adds nothing */ }
+  }
+  return out;
+}
+
+const isClaudeTurn = (it: ChatItem): it is Extract<ChatItem, { kind: 'turn' }> => it.kind === 'turn' && it.credits === undefined && it.costUsd > 0;
+
+/**
+ * Up to 0.7.1 every Claude turn stored the session's running total as its own cost and the project
+ * added those totals up (ciao, 15/12/2026: 19 turns, $285.57 shown, $48.74 spent). Within one chat
+ * the totals only grow; a drop means a new session (another engine in between). Each turn becomes
+ * its own share and the project total the sum of them, archived chats included.
+ */
+export function fixClaudeCosts(p: Project, archived: ChatItem[][]): void {
+  const perTurn = (items: ChatItem[], rewrite: boolean) => {
+    let prev = 0; let sum = 0;
+    for (const it of items) {
+      if (!isClaudeTurn(it)) continue;
+      const total = it.costUsd;
+      const own = total >= prev ? total - prev : total;
+      sum += own; prev = total;
+      if (rewrite) it.costUsd = Math.round(own * 1e6) / 1e6;
+    }
+    return { sum, last: prev };
+  };
+  const old = archived.reduce((a, items) => a + perTurn(items, false).sum, 0);
+  const cur = perTurn(p.items, true);
+  if (old + cur.sum > 0) p.costUsd = Math.round((old + cur.sum) * 1e6) / 1e6;
+  if (p.sessionId && cur.last > 0) p.claudeSession = { id: p.sessionId, usd: cur.last };
+  p.costVersion = 2;
 }
 
 /** One unreadable project no longer takes the whole list down (0.6.4: "Cannot read properties of null (reading 'name')"). */
@@ -90,7 +138,7 @@ export function openFolder(dir: string): Project {
   setLinked(slug, dir);
   const p: Project = prev
     ? { ...prev, slug, dir }
-    : { slug, name: basename(dir), createdAt: Date.now(), updatedAt: Date.now(), items: [], costUsd: 0, dir };
+    : { slug, name: basename(dir), createdAt: Date.now(), updatedAt: Date.now(), items: [], costUsd: 0, dir, costVersion: 2 };
   saveProject(p);
   return p;
 }
@@ -143,7 +191,7 @@ export function newSession(p: Project): Project {
     p.pastMedia = [...(p.pastMedia ?? []), ...media];
     p.chats = (p.chats ?? 0) + 1;
   }
-  p.sessionId = undefined; p.llmHistory = undefined; p.engine = undefined; p.items = [];
+  p.sessionId = undefined; p.claudeSession = undefined; p.llmHistory = undefined; p.engine = undefined; p.items = [];
   saveProject(p);
   return p;
 }
@@ -154,7 +202,7 @@ const slugify = (s: string) =>
 export function createProject(name: string): Project {
   let slug = slugify(name);
   for (let i = 2; existsSync(projectDir(slug)) && statSync(projectDir(slug)).isDirectory(); i++) slug = `${slugify(name)}-${i}`;
-  const p: Project = { slug, name: name.trim() || 'Progetto', createdAt: Date.now(), updatedAt: Date.now(), items: [], costUsd: 0 };
+  const p: Project = { slug, name: name.trim() || 'Progetto', createdAt: Date.now(), updatedAt: Date.now(), items: [], costUsd: 0, costVersion: 2 };
   saveProject(p);
   applyLayout(projectDir(slug), p.name);
   return p;

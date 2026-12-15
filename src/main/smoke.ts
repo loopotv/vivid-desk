@@ -1,13 +1,13 @@
 import { app, nativeImage, type BrowserWindow } from 'electron';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { createProject, listProjects, newSession, openFolder, projectDir, readProject, saveProject, type Project } from './projects';
+import { createProject, fixClaudeCosts, listProjects, newSession, openFolder, projectDir, readProject, saveProject, type ChatItem, type Project } from './projects';
 import { applyLayout, moveInto, producesResults, promote } from './layout';
 import { runLocalTool } from './local-tools';
 import { advisorBrief, closeTurn, fitTurn, mcpToolNames, sandboxPathError, sandboxPaths, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
 import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
-import { answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, vividStdio } from './agent';
+import { answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, executorFor, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, turnCost, vividStdio } from './agent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { canEncrypt, checkKey, getAnthropicKey, getSettings, getVividKey, resetKeysForTest, setSettings } from './settings';
@@ -125,6 +125,33 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const answered = closed.some((m) => m.role === 'tool' && m.toolCallId === 'v1');
     if (before < 900_000 || size > 750_000 || !newest || !schema || !lastWhole || !answered || closed.at(-1)?.role !== 'assistant') throw new Error(`before=${before} after=${size} newest=${newest} schema=${schema} tools=${tools}`);
     return `${before} → ${size} caratteri`;
+  });
+  // 0.7.1 summed the SDK's session totals: ciao (15/12/2026) showed $285.57 for $48.74 spent.
+  await check('claude cost per turn', () => {
+    const totals = [1.41, 2.6, 3.9, 4.99, 5.16, 6.93, 9.15, 11.42, 11.56, 13.6, 15.7, 16.19, 16.65, 17.05, 20.01, 23.32, 23.84, 33.36, 48.74];
+    const turn = (usd: number, i: number): ChatItem => ({ kind: 'turn', id: `t${i}`, costUsd: usd, durationMs: 1000, model: 'claude-fable-5-2' });
+    const vividTurn: ChatItem = { kind: 'turn', id: 'v', costUsd: 0, credits: 3, durationMs: 1000 };
+    const p = { slug: 'c', name: 'c', createdAt: 0, updatedAt: 0, sessionId: 's1', costUsd: totals.reduce((a, b) => a + b, 0), items: [...totals.map(turn), vividTurn] } as Project;
+    // An archived chat: one session of 2 turns, then (after a VIVID model) a fresh one of 1.
+    fixClaudeCosts(p, [[turn(1, 0), turn(3, 1), turn(0.5, 2)]]);
+    const shown = (p.items.filter((x) => x.kind === 'turn' && x.credits === undefined) as Array<{ costUsd: number }>).map((x) => x.costUsd);
+    if (Math.abs(p.costUsd - 52.24) > 1e-6 || Math.abs(shown[18] - 15.38) > 1e-6 || Math.abs(shown[0] - 1.41) > 1e-6) throw new Error(`totale ${p.costUsd}, turni ${shown.join(',')}`);
+    if (p.claudeSession?.id !== 's1' || p.claudeSession.usd !== 48.74 || p.costVersion !== 2) throw new Error(JSON.stringify(p.claudeSession));
+    // From here on the next turn of the same session costs its own share only; a new session starts at 0.
+    const a = turnCost(p, 's1', 50), b = turnCost(p, 's2', 0.7);
+    if (Math.abs(a - 1.26) > 1e-6 || b !== 0.7) throw new Error(`turni nuovi ${a}, ${b}`);
+    return `285,57 → ${p.costUsd.toFixed(2)} $ (48,74 + archivio 3,50); turno successivo ${a.toFixed(2)} $`;
+  });
+  await check('executor', () => {
+    const pairs: Array<[string, string, string]> = [
+      ['claude-fable-5-2', 'claude-sonnet-5-5', 'claude-sonnet-5-5'], ['claude-opus-5-5', 'claude-haiku-5-5', 'claude-haiku-5-5'],
+      ['claude-sonnet-5-5', 'claude-sonnet-5-5', ''], ['claude-haiku-5-5', 'claude-sonnet-5-5', ''], ['claude-fable-5-2', '', ''],
+    ];
+    const bad = pairs.filter(([m, e, want]) => executorFor(m, e) !== want);
+    const on = systemPrompt('claude', false, true), off = systemPrompt('claude');
+    if (bad.length || !on.includes('"esecutore"') || off.includes('"esecutore"') || !off.includes('mcp__desk__vivid_wait_jobs') || off.includes('poll vivid_job_status (or the matching')) throw new Error(JSON.stringify(bad));
+    if (getSettings().executor !== 'claude-sonnet-5-5') throw new Error(`predefinito ${getSettings().executor}`);
+    return 'Fable/Opus dirigono, Sonnet/Haiku eseguono; attesa job in un passo';
   });
   // vivid_wait_jobs polls the status tools itself and answers once, when every job is done.
   await check('wait jobs', async () => {

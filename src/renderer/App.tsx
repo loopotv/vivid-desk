@@ -12,7 +12,7 @@ const REVEAL = desk.platform === 'win32' ? 'Esplora risorse' : desk.platform ===
 
 const TOOL_LABEL: Record<string, string> = {
   vivid_generate_image: 'Genera immagine', vivid_generate_video: 'Genera video', vivid_generate_music: 'Genera musica',
-  vivid_generate_voice: 'Genera voce', vivid_job_status: 'Stato job', vivid_wait_jobs: 'Attendo i job', vivid_ask_advisor: 'Chiedo al consulente', turn_cap: 'continuo?', vivid_list_models: 'Modelli', vivid_whoami: 'Account',
+  vivid_generate_voice: 'Genera voce', vivid_job_status: 'Stato job', vivid_wait_jobs: 'Attendo i job', Agent: 'Passo all\'esecutore', vivid_ask_advisor: 'Chiedo al consulente', turn_cap: 'continuo?', vivid_list_models: 'Modelli', vivid_whoami: 'Account',
   vivid_upload_file: 'Carica file', vivid_list_assets: 'Galleria', vivid_get_asset: 'Asset', vivid_retouch: 'Ritocco',
   vivid_upscale_image: 'Upscale immagine', vivid_upscale_video: 'Upscale video', vivid_transcribe: 'Trascrizione',
   vivid_edit_timeline: 'Modifica timeline', vivid_create_editor_project: 'Nuovo montaggio', vivid_render_project: 'Render',
@@ -446,6 +446,9 @@ function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick
 
 /* ---------- settings ---------- */
 type KeyCheck = { ok: boolean; invalid?: boolean; info?: string; error?: string };
+/** Same order as main: an executor helps only when it is cheaper than the director. */
+const executorTier = (m: string) => (!m ? 9 : /haiku/.test(m) ? 0 : /sonnet/.test(m) ? 1 : 2);
+
 function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onClose: () => void; onSaved: (s: Settings) => void }) {
   const [vividKey, setVividKey] = useState('');
   const [anthropicKey, setAnthropicKey] = useState('');
@@ -453,6 +456,7 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
   const [effort, setEffort] = useState(settings.effort);
   const [confirmSpend, setConfirmSpend] = useState(settings.confirmSpend);
   const [advisor, setAdvisor] = useState(settings.advisor);
+  const [executor, setExecutor] = useState(settings.executor);
   const [turnCap, setTurnCap] = useState(String(settings.turnCreditCap));
   /** Outcome of the last key check, per key: shown under the field. */
   const [checks, setChecks] = useState<{ vivid?: KeyCheck; anthropic?: KeyCheck }>({});
@@ -472,7 +476,7 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
     if (vividKey) next.vivid = await desk.settings.checkKey('vivid', vividKey);
     if (anthropicKey) next.anthropic = await desk.settings.checkKey('anthropic', anthropicKey);
     setChecks(next);
-    const patch: Record<string, unknown> = { model, effort, confirmSpend, advisor };
+    const patch: Record<string, unknown> = { model, effort, confirmSpend, advisor, executor };
     const cap = Number(turnCap.replace(',', '.'));
     if (turnCap.trim() !== '' && Number.isFinite(cap) && cap >= 0) patch.turnCreditCap = cap;
     if (vividKey && !next.vivid?.invalid) patch.vividKey = vividKey;
@@ -534,6 +538,15 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
                 {vividModels.filter((m) => m.id !== model).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
               </select>
               <small>{advisor && advisor !== model ? `Il modello che lavora gli chiede le decisioni creative e quelle che costano: il lavoro di routine resta sul modello economico.${advisorUnknown ? ' Non è ancora nel catalogo che vedo: lo verifico quando la key VIVID funziona.' : ''}` : 'Il modello lavora e decide da solo.'}</small>
+            </label>
+          )}
+          {!isVivid && (
+            <label>Esecutore
+              <select value={executor} onChange={(e) => setExecutor(e.target.value)}>
+                <option value="">nessuno</option>
+                {settings.models.filter((m) => m.engine === 'claude').map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+              <small>{executorTier(executor) < executorTier(model) ? `${modelName(model)} fa da regista: capisce la richiesta, sceglie inquadrature e prompt, giudica i risultati. ${modelName(executor)} fa i passaggi di routine (attese, download, file, montaggio) con un contesto suo, molto più piccolo.` : executor ? 'Non è più economico del modello scelto: il modello lavora da solo.' : 'Il modello fa tutto da solo.'}</small>
             </label>
           )}
           <label>Avvisami dopo

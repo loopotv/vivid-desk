@@ -42,6 +42,16 @@ async function mcp(cfg: StdioConfig) {
   return conn.ready;
 }
 
+/** One vivid-mcp call as text, outside a model loop (the Claude engine's vivid_wait_jobs). */
+export async function callVividText(cfg: StdioConfig, name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<string> {
+  const { client } = await mcp(cfg);
+  const r = await client.callTool({ name, arguments: args }, undefined, { signal, timeout: 2 * 60_000 });
+  return ((r.content ?? []) as Array<{ type: string; text?: string }>).map((p) => (p.type === 'text' ? p.text ?? '' : '')).join('\n');
+}
+
+/** The vivid_wait_jobs definition, shared by both engines. */
+export const WAIT_JOBS_DESCRIPTION = 'Wait until VIVID jobs finish, then return their final status (free). Pass every jobId you started (vivid_job_status ids) and/or renderJobIds (vivid_render_project). The app polls for you: call this ONCE after starting the jobs instead of calling vivid_job_status again and again.';
+
 /**
  * What goes out on every step is paid on every step, so the tool list is kept short:
  * the everyday tools travel with their full schema, every other one as a one-line stub
@@ -75,7 +85,7 @@ function toolDefs(tools: McpTool[], loaded: Set<string>, advisor = false): ToolD
     },
     {
       name: 'vivid_wait_jobs',
-      description: 'Wait until VIVID jobs finish, then return their final status (free). Pass every jobId you started (vivid_job_status ids) and/or renderJobIds (vivid_render_project). The app polls for you: call this ONCE after starting the jobs instead of calling vivid_job_status again and again.',
+      description: WAIT_JOBS_DESCRIPTION,
       parameters: {
         type: 'object',
         properties: {

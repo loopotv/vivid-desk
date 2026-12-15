@@ -58,6 +58,8 @@ const SHELL = new Set(['Bash', 'run_command']);
 function approvalReason(tool: string, input: Record<string, unknown>, dir: string): string | null | 'deny' {
   const name = bare(tool);
   if (FILE_READ.has(name)) return null;
+  // Handing work to the executor is free in itself: each of its calls passes through here again.
+  if (name === 'Agent') return null;
   if (name === 'move_file') {
     return isInside(dir, resolveIn(dir, input.from)) && isInside(dir, resolveIn(dir, input.to)) ? null : 'Sposta file fuori dalla cartella del progetto';
   }
@@ -283,6 +285,7 @@ export async function send(project: Project, text: string, attachments: string[]
   const tools = new Map<string, Extract<ChatItem, { kind: 'tool' }>>();
   let textItem: Extract<ChatItem, { kind: 'text' }> | null = null;
 
+  const executor = executorFor(settings.model, settings.executor);
   try {
     const q = query({
       prompt,
@@ -290,9 +293,10 @@ export async function send(project: Project, text: string, attachments: string[]
         model: settings.model,
         effort: settings.effort,
         cwd: dir,
-        systemPrompt: systemPrompt('claude'),
-        tools: ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(process.platform !== 'win32' || bash ? ['Bash'] : [])],
-        mcpServers: { vivid: vividServer(), desk: deskServer(dir, run.abort.signal) },
+        systemPrompt: systemPrompt('claude', false, !!executor),
+        tools: ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(process.platform !== 'win32' || bash ? ['Bash'] : []), ...(executor ? ['Agent'] : [])],
+        ...(executor ? { agents: { esecutore: executorAgent(executor) } } : {}),
+        mcpServers: { vivid: vividServer(), desk: deskServer(dir, run.abort.signal, vividStdio()) },
         // Only vivid: no ~/.claude settings, no .mcp.json, no claude.ai connectors (they were ~60k tokens a turn).
         settingSources: [],
         strictMcpConfig: true,
@@ -307,6 +311,10 @@ export async function send(project: Project, text: string, attachments: string[]
           CLAUDE_AGENT_SDK_CLIENT_APP: `vivid-desk/${app.getVersion()}`,
           ...(bash ? { CLAUDE_CODE_GIT_BASH_PATH: bash } : {}),
           ...(anthropicKey ? { ANTHROPIC_API_KEY: anthropicKey } : {}),
+          // With an API key the cache lives 5 minutes: every pause longer than that (reading a result,
+          // a video rendering) rewrote the whole context at 1.25x. ciao, 15/12: 4.1M tokens rewritten,
+          // two thirds of the bill; with 1 hour the same session costs about half.
+          CLAUDE_CODE_PROMPT_CACHE_TTL: '1h',
         },
       },
     });
@@ -334,8 +342,9 @@ export async function send(project: Project, text: string, attachments: string[]
         continue;
       }
       if (m.type === 'assistant') {
-        if (m.parent_tool_use_id) continue;
-        if (m.error) push({ kind: 'error', id: randomUUID(), text: `Errore del modello: ${m.error}` });
+        // The executor's text stays with it (the director reports), but its tool calls are shown:
+        // generations, downloads and renders must reach Risultati whoever started them.
+        if (m.error && !m.parent_tool_use_id) push({ kind: 'error', id: randomUUID(), text: `Errore del modello: ${m.error}` });
         for (const b of m.message.content) {
           if (b.type === 'tool_use') {
             const item = { kind: 'tool' as const, id: b.id, name: bare(b.name), input: b.input, status: 'running' as const };
@@ -365,8 +374,9 @@ export async function send(project: Project, text: string, attachments: string[]
           push({ kind: 'error', id: randomUUID(), text: `Il turno si è fermato: ${errs}` });
         }
         if (process.env.VDESK_TEST_PROMPT) console.log('usage', JSON.stringify({ usage: m.usage, modelUsage: (m as { modelUsage?: unknown }).modelUsage }));
-        project.costUsd += m.total_cost_usd ?? 0;
-        push({ kind: 'turn', id: randomUUID(), costUsd: m.total_cost_usd ?? 0, durationMs: m.duration_ms ?? 0, model: settings.model });
+        const turnUsd = turnCost(project, m.session_id, m.total_cost_usd ?? 0);
+        project.costUsd += turnUsd;
+        push({ kind: 'turn', id: randomUUID(), costUsd: turnUsd, durationMs: m.duration_ms ?? 0, model: settings.model });
         emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits ?? 0, jobCredits: jobTotal(project) });
       }
     }
@@ -382,6 +392,45 @@ export async function send(project: Project, text: string, attachments: string[]
     saveProject(project);
     emit({ type: 'busy', slug, busy: false });
   }
+}
+
+/** Only a cheaper model helps: with Haiku (or Sonnet directing Sonnet) the model does everything itself. */
+export function executorFor(model: string, executor: string): string {
+  const tier = (m: string) => (/haiku/.test(m) ? 0 : /sonnet/.test(m) ? 1 : 2);
+  return executor && tier(executor) < tier(model) ? executor : '';
+}
+
+/**
+ * The director (the chosen model) keeps the brief, the creative choices, the prompts and the
+ * judgement of results; the routine steps go to a cheaper model with a context of its own, so they
+ * do not reread the whole conversation at the director's price on every step.
+ */
+function executorAgent(model: string) {
+  return {
+    description: 'Executor for routine, mechanical multi-step work in the project: waiting for VIVID jobs, downloading and uploading files, transcriptions, organising and renaming files, assembling and rendering a timeline from exact commands, batches of the same call with given prompts. It does not see the conversation: give it a self-contained brief.',
+    model,
+    effort: 'medium' as const,
+    // The cloud editor's schemas are ~50k characters each: the executor works on the local timeline.
+    disallowedTools: ['Agent', 'mcp__vivid__vivid_create_editor_project', 'mcp__vivid__vivid_edit_timeline', 'mcp__vivid__vivid_get_editor_project'],
+    prompt: `You are the executor of VIVID Desk, a desktop studio for e-commerce content. A director model hands you one task at a time with a brief. Do exactly what the brief says, with the tools you have, in the project folder named in the brief.
+- Do not make creative choices the brief did not make (prompts, models, looks, shots). If something is missing or a call fails twice, stop and report it.
+- Generation is asynchronous: after starting jobs call mcp__desk__vivid_wait_jobs ONCE with every jobId (it waits for you, free). Never poll vivid_job_status in a loop.
+- Every generation costs credits: run only the ones in the brief. A denied call is not retried.
+- VIVID is reached only through its tools. Never look for keys or tokens, never read environment variables, never call the VIVID API with curl. Never read or edit .vivid-desk.json.
+- Do not read images unless the brief asks: the director judges the results.
+- Finish with a short report in Italian: what you did, the files written (paths), jobIds and assetIds, credits spent, anything that went wrong. No URLs unless asked.`,
+  };
+}
+
+/**
+ * The SDK's total_cost_usd covers the whole session, resumed turns included (0.7.1 added those
+ * totals up: $285.57 shown for $48.74 spent). This turn's cost is the total minus the last one
+ * seen for the same session.
+ */
+export function turnCost(project: Project, sessionId: string, total: number): number {
+  const prev = project.claudeSession?.id === sessionId ? project.claudeSession.usd : 0;
+  project.claudeSession = { id: sessionId, usd: total };
+  return Math.max(0, Math.round((total - prev) * 1e6) / 1e6);
 }
 
 type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
