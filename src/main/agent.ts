@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { query, type CanUseTool, type McpServerConfig, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { ChatItem, Project } from './projects';
+import type { ChatItem, Media, Project } from './projects';
 import { jobTotal, projectDir, saveProject } from './projects';
 import { engineOf, getAnthropicKey, getSettings, getVividKey, VIVID_PREFIX } from './settings';
 import { projectContext, systemPrompt } from './prompt';
@@ -16,17 +16,21 @@ import { showsResults } from '../shared/results';
 import { isInside, resolveIn } from './local-tools';
 import { closeTurn, runVividTurn, transcript, type ChatMessage, type ChatPart, type StdioConfig } from './vivid-engine';
 import { app, nativeImage } from 'electron';
-import { producesResults, saveResult } from './layout';
+import { hasLayout, producesResults, saveResult } from './layout';
+import { mediaKey } from '../shared/results';
 
 export type AgentEvent =
   | { type: 'item'; slug: string; item: ChatItem }
   | { type: 'delta'; slug: string; id: string; text: string }
   | { type: 'busy'; slug: string; busy: boolean }
-  | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown; reason: string }
+  | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown; reason: string; project?: string; spent?: number | null }
   /** credits: model steps (VIVID engine); jobCredits: generations billed to the account, per job. */
   | { type: 'cost'; slug: string; costUsd: number; credits: number; jobCredits: number };
 
 const SPEND = 'Spende crediti';
+/** Automatic mode, but the balance is unreadable: the per-turn cap is blind, so this call asks. */
+const BLIND = 'Spende crediti e non riesco a leggere il saldo: il tetto del turno non può controllare';
+const isSpendReason = (r: string) => r === SPEND || r === BLIND;
 
 /** vivid tools that never spend credits: they run without asking. */
 const FREE = new Set([
@@ -128,16 +132,45 @@ function toolResultText(content: unknown): string {
   return '';
 }
 
-export interface PendingPermission { requestId: string; tool: string; input: unknown; reason: string }
-interface Running { abort: AbortController; pending: Map<string, PendingPermission & { resolve: (ok: boolean) => void }> }
+export interface PendingPermission { requestId: string; tool: string; input: unknown; reason: string; project?: string; spent?: number | null }
+interface Running {
+  abort: AbortController;
+  pending: Map<string, PendingPermission & { resolve: (ok: boolean) => void }>;
+  /** "Per questo turno": spending calls of this turn go ahead without asking; the next turn asks again. */
+  spendOk?: boolean;
+}
 const running = new Map<string, Running>();
+
+/**
+ * One approval of a running turn. Spending calls are already approved when the user said
+ * "Per questo turno" earlier in the same turn. onWait gets the request once it is pending.
+ */
+function waitApproval(run: Running, p: Omit<PendingPermission, 'requestId'>, onWait?: (requestId: string) => void): Promise<boolean> {
+  if (run.spendOk && isSpendReason(p.reason)) return Promise.resolve(true);
+  const requestId = randomUUID();
+  const answered = new Promise<boolean>((resolve) => {
+    run.pending.set(requestId, { ...p, requestId, resolve });
+    run.abort.signal.addEventListener('abort', () => resolve(false), { once: true });
+  });
+  onWait?.(requestId);
+  return answered;
+}
 
 export const isBusy = (slug: string) => running.has(slug);
 export function stop(slug: string) { running.get(slug)?.abort.abort(); }
-export function answerPermission(slug: string, requestId: string, ok: boolean) {
+/**
+ * scope 'turn' ("Per questo turno"): yes to this call and to every spending call of the same turn,
+ * the ones already waiting in this project included. Other projects and later turns still ask.
+ */
+export function answerPermission(slug: string, requestId: string, ok: boolean, scope?: 'once' | 'turn') {
   const r = running.get(slug);
   const p = r?.pending.get(requestId);
-  if (p) { r!.pending.delete(requestId); p.resolve(ok); }
+  if (!p) return;
+  r!.pending.delete(requestId); p.resolve(ok);
+  if (ok && scope === 'turn' && isSpendReason(p.reason)) {
+    r!.spendOk = true;
+    for (const q of [...r!.pending.values()]) if (isSpendReason(q.reason)) { r!.pending.delete(q.requestId); q.resolve(true); }
+  }
 }
 /**
  * Automatic mode switched on mid-turn: the spending calls already waiting in THIS project go ahead.
@@ -155,18 +188,19 @@ export function approvePendingSpend(slug: string): number {
  * Smoke test only (no model, no credits): a project waiting for one approval, as a running turn
  * would be. done() takes the project out of the running set again.
  */
-export function holdApprovalForTest(slug: string, reason: string): { answer: Promise<boolean>; done: () => void } {
+export function holdApprovalForTest(slug: string, reason: string): { answer: Promise<boolean>; requestId?: string; done: () => void } {
   let r = running.get(slug);
   if (!r) { r = { abort: new AbortController(), pending: new Map() }; running.set(slug, r); }
-  const requestId = randomUUID();
   const run = r;
-  const answer = new Promise<boolean>((resolve) => run.pending.set(requestId, { requestId, tool: 'vivid_generate_video', input: {}, reason, resolve }));
-  return { answer, done: () => { if (running.get(slug) === run) running.delete(slug); } };
+  let requestId: string | undefined;
+  const answer = waitApproval(run, { tool: 'vivid_generate_video', input: {}, reason }, (id) => { requestId = id; });
+  return { answer, requestId, done: () => { if (running.get(slug) === run) running.delete(slug); } };
 }
 export const SPEND_REASON = SPEND;
+export const BLIND_REASON = BLIND;
 /** Approvals still waiting: the window shows them again when the project is reopened or the page reloads. */
 export function pendingPermissions(slug: string): PendingPermission[] {
-  return [...(running.get(slug)?.pending.values() ?? [])].map(({ requestId, tool, input, reason }) => ({ requestId, tool, input, reason }));
+  return [...(running.get(slug)?.pending.values() ?? [])].map(({ requestId, tool, input, reason, project, spent }) => ({ requestId, tool, input, reason, project, spent }));
 }
 
 export async function send(project: Project, text: string, attachments: string[], emit: (e: AgentEvent) => void): Promise<void> {
@@ -210,16 +244,14 @@ export async function send(project: Project, text: string, attachments: string[]
   ].filter(Boolean).join('\n\n');
 
   const ask = async (tool: string, input: unknown, reason: string): Promise<boolean> => {
-    const requestId = randomUUID();
-    const answered = new Promise<boolean>((resolve) => {
-      run.pending.set(requestId, { requestId, tool: bare(tool), input, reason, resolve });
-      run.abort.signal.addEventListener('abort', () => resolve(false), { once: true });
-    });
-    // The call's row says "in attesa della tua conferma", not "in corso", until the user answers.
+    // The card says which project asks and what the turn has spent so far (the cap's own reading).
+    const info = { tool: bare(tool), input, reason, project: project.name, spent: budget.spent };
     const row = [...project.items].reverse().find((x) => x.kind === 'tool' && x.status === 'running' && x.name === bare(tool));
-    if (row) push({ ...row, status: 'waiting' } as ChatItem);
-    emit({ type: 'permission', slug, requestId, tool: bare(tool), input, reason });
-    const ok = await answered;
+    const ok = await waitApproval(run, info, (requestId) => {
+      // The call's row says "in attesa della tua conferma", not "in corso", until the user answers.
+      if (row) push({ ...row, status: 'waiting' } as ChatItem);
+      emit({ type: 'permission', slug, requestId, ...info });
+    });
     const cur = row && project.items.find((x) => x.id === row.id);
     if (ok && cur?.kind === 'tool' && cur.status === 'waiting') push({ ...cur, status: 'running' });
     return ok;
@@ -233,9 +265,10 @@ export async function send(project: Project, text: string, attachments: string[]
   }
 
   const canUseTool: CanUseTool = async (toolName, input) => {
-    const reason = approvalReason(toolName, input, dir);
+    let reason = approvalReason(toolName, input, dir);
     if (reason === 'deny') return { behavior: 'deny', message: 'In VIVID Desk ci sono solo i tool VIVID, i file della cartella e il terminale.' };
     if (spends(toolName) && !(await budget.check())) return { behavior: 'deny', message: `${CAP_DENIED} Chiudi il turno dicendo cosa resta da fare.` };
+    if (reason === null && spends(toolName) && budget.blind) reason = BLIND;
     if (reason === null || (await ask(toolName, input, reason))) return { behavior: 'allow', updatedInput: input };
     return { behavior: 'deny', message: "L'utente non ha approvato questa chiamata. Non riprovarla: chiedi cosa cambiare." };
   };
@@ -379,18 +412,85 @@ function finishTool(project: Project, push: (i: ChatItem) => void, emit: (e: Age
   const found = extractMedia(as, out);
   if (!found.length) return;
   void Promise.all(found.map(resolveKind)).then(async (media) => {
-    let shown = media.filter((x) => x.kind !== 'file' || !!x.path);
+    const shown = media.filter((x) => x.kind !== 'file' || !!x.path);
     push({ ...next, media: shown });
     saveProject(project);
     // New results also land in 05-lavorazione/, so the folder is the full record of the work.
-    if (!producesResults(name)) return;
-    const dir = projectDir(project.slug);
-    shown = await Promise.all(shown.map(async (m) => {
-      try { const path = await saveResult(project, dir, { ...m, tool: m.tool ?? name }); return path ? { ...m, path } : m; } catch { return m; }
-    }));
-    push({ ...next, media: shown });
-    saveProject(project);
+    if (producesResults(name)) await downloadResults(project, next.id, push);
   });
+}
+
+const failText = (e: unknown) => {
+  const m = e instanceof Error ? e.message : String(e);
+  return /^download (\d+)/.test(m) ? `Il server ha risposto ${m.slice(9)}` : /timeout|aborted/i.test(m) ? 'Tempo scaduto' : m;
+};
+/** Downloads in flight (slug + result): a retry clicked twice does not fetch twice. */
+const inFlight = new Set<string>();
+
+/**
+ * Copies the results of one tool row into 05-lavorazione/. Each result shows its state: "In download",
+ * saved (it has a path) or failed with the reason, and the state is saved with the project, so a
+ * failure is still there after a restart (0.6.5 dropped it silently). only = one result (retry).
+ */
+export async function downloadResults(project: Project, itemId: string, push: (i: ChatItem) => void, only?: string): Promise<void> {
+  const dir = projectDir(project.slug);
+  if (!hasLayout(dir)) return;
+  const row = () => project.items.find((x): x is ToolItem => x.id === itemId && x.kind === 'tool');
+  const todo = (row()?.media ?? []).filter((m) => m.kind !== 'file' && !m.path && (!only || mediaKey(m) === only) && !inFlight.has(`${project.slug}|${mediaKey(m)}`));
+  if (!todo.length) return;
+  const update = (key: string, patch: (m: Media) => Media) => {
+    const cur = row(); if (!cur?.media) return;
+    push({ ...cur, media: cur.media.map((m) => (mediaKey(m) === key ? patch(m) : m)) });
+  };
+  for (const m of todo) { inFlight.add(`${project.slug}|${mediaKey(m)}`); update(mediaKey(m), (x) => ({ ...x, save: 'saving', saveError: undefined })); }
+  saveProject(project);
+  const tool = bare(row()?.name ?? 'vivid');
+  await Promise.all(todo.map(async (m) => {
+    const key = mediaKey(m);
+    try {
+      const path = await saveResult(project, dir, { ...m, tool: m.tool ?? tool });
+      update(key, ({ save: _s, saveError: _e, ...x }) => (path ? { ...x, path } : x));
+    } catch (e) {
+      update(key, (x) => ({ ...x, save: 'failed', saveError: failText(e) }));
+    } finally { inFlight.delete(`${project.slug}|${key}`); }
+  }));
+  saveProject(project);
+}
+
+/**
+ * "Riprova download" on one result, in the chat or among the results of an earlier chat.
+ * The same asset is fetched again (a fresh link from its id when the old one expired), never regenerated.
+ */
+export async function retryDownload(project: Project, key: string, emit: (e: AgentEvent) => void): Promise<void> {
+  const push = (item: ChatItem) => {
+    const i = project.items.findIndex((x) => x.id === item.id);
+    if (i >= 0) project.items[i] = item;
+    emit({ type: 'item', slug: project.slug, item });
+  };
+  const row = project.items.find((x) => x.kind === 'tool' && x.media?.some((m) => mediaKey(m) === key));
+  if (row) { await downloadResults(project, row.id, push, key); return; }
+  const i = project.pastMedia?.findIndex((m) => mediaKey(m) === key) ?? -1;
+  if (i < 0 || inFlight.has(`${project.slug}|${key}`)) return;
+  const m = project.pastMedia![i];
+  inFlight.add(`${project.slug}|${key}`);
+  try {
+    const path = await saveResult(project, projectDir(project.slug), m);
+    const { save: _s, saveError: _e, ...rest } = m;
+    project.pastMedia![i] = path ? { ...rest, path } : rest;
+  } catch (e) {
+    project.pastMedia![i] = { ...m, save: 'failed', saveError: failText(e) };
+  } finally { inFlight.delete(`${project.slug}|${key}`); }
+  saveProject(project);
+}
+
+/**
+ * A project read from disk after a restart: a download that was under way when Desk closed
+ * will never finish. It shows as failed, with "Riprova download".
+ */
+export function markInterrupted(project: Project): void {
+  const fix = (m: Media): Media => (m.save === 'saving' && !inFlight.has(`${project.slug}|${mediaKey(m)}`) ? { ...m, save: 'failed', saveError: 'Download interrotto: Desk è stato chiuso prima della fine' } : m);
+  for (const it of project.items) if (it.kind === 'tool' && it.media) it.media = it.media.map(fix);
+  if (project.pastMedia) project.pastMedia = project.pastMedia.map(fix);
 }
 
 interface TurnCtx {
@@ -418,7 +518,8 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
       history: project.llmHistory ?? [],
       userContent: images.length ? [{ type: 'text', text: prompt }, ...images] : prompt,
       signal: c.run.abort.signal,
-      approval: (tool, input) => { const r = approvalReason(tool, input, c.dir); return r === 'deny' ? 'Tool fuori dall\'elenco' : r; },
+      // Runs after the budget check: an unreadable balance makes an automatic spending call ask.
+      approval: (tool, input) => { const r = approvalReason(tool, input, c.dir); return r === 'deny' ? 'Tool fuori dall\'elenco' : r === null && spends(tool) && c.budget.blind ? BLIND : r; },
       ask: c.ask,
       onText: (text) => c.push({ kind: 'text', id: randomUUID(), text }),
       onToolStart: (id, name, input) => { const it: ToolItem = { kind: 'tool', id, name, input, status: 'running' }; tools.set(id, it); c.push(it); },

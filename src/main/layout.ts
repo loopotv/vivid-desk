@@ -120,9 +120,14 @@ export async function saveResult(project: Project, dir: string, m: Media): Promi
   if (known && existsSync(known)) return known;
   const api = getSettings().apiUrl;
   const key2 = getVividKey();
-  const headers: Record<string, string> = m.url.startsWith(api) && key2 ? { 'X-API-Key': key2 } : {};
-  const res = await fetch(m.url, { headers, signal: AbortSignal.timeout(10 * 60_000) });
-  if (!res.ok) throw new Error(`download ${res.status}`);
+  const get = (url: string) => fetch(url, { headers: url.startsWith(api) && key2 ? { 'X-API-Key': key2 } : {}, signal: AbortSignal.timeout(10 * 60_000) });
+  let res: Response | null = null; let first: unknown;
+  try { res = await get(m.url); if (!res.ok) first = new Error(`download ${res.status}`); } catch (e) { first = e; }
+  // A signed link lasts a few hours: the same asset is fetched again by its id, never regenerated.
+  if (first && m.assetId) {
+    try { const again = await get(`${api}/api/assets/${encodeURIComponent(m.assetId)}/download`); if (again.ok) { res = again; first = undefined; } } catch { /* keep the first error */ }
+  }
+  if (first || !res) throw first instanceof Error ? first : new Error(String(first));
   const buf = Buffer.from(await res.arrayBuffer());
   const ct = (res.headers.get('content-type') ?? '').split(';')[0].trim();
   const urlExt = extname(new URL(m.url).pathname).toLowerCase();

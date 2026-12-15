@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, readdirSync, statSync, watch, writeFileSync, t
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { answerPermission, approvePendingSpend, isBusy, pendingPermissions, send, stop, type AgentEvent } from './agent';
+import { answerPermission, approvePendingSpend, isBusy, markInterrupted, pendingPermissions, retryDownload, send, stop, type AgentEvent } from './agent';
 import { createProject, jobTotal, listProjects, newSession, openFolder, projectDir, readProject, saveProject, saveProjectKeepDate, unlinkFolder, type Project } from './projects';
-import { getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
+import { checkKey, getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
 import { isInside, listDir } from './local-tools';
 import { sniffImage } from './media';
 import { fileResponse } from './file-response';
@@ -19,7 +19,7 @@ let win: BrowserWindow | null = null;
 const open = new Map<string, Project>();
 function getProject(slug: string): Project {
   let p = open.get(slug);
-  if (!p) { p = readProject(slug) ?? undefined; if (!p) throw new Error(`Progetto ${slug} non trovato`); open.set(slug, p); }
+  if (!p) { p = readProject(slug) ?? undefined; if (!p) throw new Error(`Progetto ${slug} non trovato`); markInterrupted(p); open.set(slug, p); }
   return p;
 }
 
@@ -68,6 +68,7 @@ ipcMain.handle('settings:set', async (_e, patch: SettingsPatch, slug?: string) =
   if (patch.confirmSpend === false && slug) approvePendingSpend(slug);
   return { ...s, models: await listModels() };
 });
+ipcMain.handle('settings:checkKey', (_e, kind: 'vivid' | 'anthropic', key: string) => checkKey(kind, key));
 ipcMain.handle('account:get', async () => {
   const key = getVividKey();
   if (!key) return null;
@@ -141,7 +142,9 @@ ipcMain.handle('agent:send', (_e, slug: string, text: string, attachments: strin
   void send(getProject(slug), text, attachments, emit);
 });
 ipcMain.handle('agent:stop', (_e, slug: string) => stop(slug));
-ipcMain.handle('agent:permission', (_e, slug: string, requestId: string, ok: boolean) => answerPermission(slug, requestId, ok));
+ipcMain.handle('agent:permission', (_e, slug: string, requestId: string, ok: boolean, scope?: 'once' | 'turn') => answerPermission(slug, requestId, ok, scope));
+/** "Riprova download": the same asset again, into 05-lavorazione. Returns the project as projects:get does. */
+ipcMain.handle('results:retry', async (_e, slug: string, key: string) => { await retryDownload(getProject(slug), key, emit); return projectView(slug); });
 
 ipcMain.handle('files:pick', async () => {
   const r = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Media', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'webm', 'mp3', 'wav', 'm4a', 'pdf', 'txt', 'json'] }] });

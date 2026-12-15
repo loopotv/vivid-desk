@@ -4,6 +4,7 @@ const api = {
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
     set: (patch: Record<string, unknown>, slug?: string) => ipcRenderer.invoke('settings:set', patch, slug),
+    checkKey: (kind: 'vivid' | 'anthropic', key: string) => ipcRenderer.invoke('settings:checkKey', kind, key) as Promise<{ ok: boolean; invalid?: boolean; info?: string; error?: string }>,
   },
   account: () => ipcRenderer.invoke('account:get'),
   projects: {
@@ -23,7 +24,7 @@ const api = {
   agent: {
     send: (slug: string, text: string, attachments: string[]) => ipcRenderer.invoke('agent:send', slug, text, attachments),
     stop: (slug: string) => ipcRenderer.invoke('agent:stop', slug),
-    permission: (slug: string, requestId: string, ok: boolean) => ipcRenderer.invoke('agent:permission', slug, requestId, ok),
+    permission: (slug: string, requestId: string, ok: boolean, scope?: 'once' | 'turn') => ipcRenderer.invoke('agent:permission', slug, requestId, ok, scope),
     onEvent: (cb: (e: unknown) => void) => {
       const l = (_e: unknown, p: unknown) => cb(p);
       ipcRenderer.on('agent:event', l);
@@ -51,6 +52,9 @@ const api = {
     save: (slug: string, sub: 'grafiche' | 'segni', name: string, bytes: Uint8Array) => ipcRenderer.invoke('files:save', slug, sub, name, bytes) as Promise<string>,
     share: (src: { path?: string; url?: string }) => ipcRenderer.invoke('files:share', src) as Promise<'menu' | 'copied' | 'shown'>,
     copy: (src: { path?: string; url?: string }) => ipcRenderer.invoke('files:copy', src) as Promise<boolean>,
+  },
+  results: {
+    retry: (slug: string, key: string) => ipcRenderer.invoke('results:retry', slug, key),
   },
   media: {
     bytes: (src: { path?: string; url?: string }) => ipcRenderer.invoke('media:bytes', src) as Promise<{ bytes: Uint8Array; type: string }>,

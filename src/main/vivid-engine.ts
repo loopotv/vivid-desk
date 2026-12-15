@@ -312,7 +312,8 @@ export interface VividCtx {
   history: ChatMessage[]; userContent: string | ChatPart[];
   signal: AbortSignal;
   /** null = allowed without asking; otherwise the reason to ask. */
-  approval: (tool: string, input: Record<string, unknown>) => string | null;
+  /** Awaited after the budget check, so it can depend on what the check learned (unreadable balance). */
+  approval: (tool: string, input: Record<string, unknown>) => string | null | Promise<string | null>;
   ask: (tool: string, input: unknown, reason: string) => Promise<boolean>;
   onText: (text: string) => void;
   onToolStart: (id: string, name: string, input: unknown) => void;
@@ -408,12 +409,12 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
       const id = `${call.id}-${randomUUID().slice(0, 6)}`;
       const args = call.arguments ?? {};
       ctx.onToolStart(id, call.name, args);
-      const reason = ctx.approval(call.name, args);
       if (ctx.budget && !(await ctx.budget(call.name))) {
         ctx.onToolEnd(id, call.name, 'denied', CAP_DENIED);
         history.push({ role: 'tool', toolCallId: call.id, content: CAP_DENIED });
         continue;
       }
+      const reason = await ctx.approval(call.name, args);
       if (reason && !(await ctx.ask(call.name, args, reason))) {
         ctx.onToolEnd(id, call.name, 'denied', DENIED);
         history.push({ role: 'tool', toolCallId: call.id, content: DENIED });

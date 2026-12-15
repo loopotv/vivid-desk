@@ -13,7 +13,11 @@ export type ChatItem =
   | { kind: 'error'; id: string; text: string }
   | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string };
 
-export interface Media { url: string; kind: 'image' | 'video' | 'audio' | 'file'; assetId?: string; path?: string; tool?: string }
+export interface Media {
+  url: string; kind: 'image' | 'video' | 'audio' | 'file'; assetId?: string; path?: string; tool?: string;
+  /** Copy into 05-lavorazione: under way, or failed (saveError says why; "Riprova download" retries). Saved = path. */
+  save?: 'saving' | 'failed'; saveError?: string;
+}
 
 export interface Project {
   slug: string; name: string; createdAt: number; updatedAt: number;

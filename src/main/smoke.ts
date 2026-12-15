@@ -7,7 +7,10 @@ import { runLocalTool } from './local-tools';
 import { advisorBrief, closeTurn, fitTurn, mcpToolNames, sandboxPathError, sandboxPaths, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
 import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
-import { approvePendingSpend, holdApprovalForTest, pendingPermissions, SPEND_REASON, vividStdio } from './agent';
+import { answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, vividStdio } from './agent';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { checkKey } from './settings';
 import { extractMedia, jobCredits, jsonBlocks } from './media';
 import { uniqueMedia } from '../shared/results';
 import { nextVersion } from './timeline-tools';
@@ -230,6 +233,125 @@ export async function smoke(win: BrowserWindow, shot: string) {
     if (next !== join(mont, 'versioni smoke-2.mp4')) throw new Error(next);
     return `3 risultati da 4 voci, nuovo render → ${next.split(/[\\/]/).pop()}`;
   });
+  /* ---------- 0.6.6: the rest of the audit ---------- */
+  // A local stand-in for VIVID: two results, one gone (404), one whose signed link expired (403)
+  // but that is still there by its asset id; /api/me answers for vk_good only; /v1/models for sk-good.
+  const hits: string[] = [];
+  const server = createServer((req, res) => {
+    const url = req.url ?? ''; hits.push(url);
+    if (url.startsWith('/files/ok-')) { res.writeHead(200, { 'content-type': 'video/mp4' }); res.end(`mp4 ${url}`); return; }
+    if (url.startsWith('/files/expired')) { res.writeHead(403); res.end('expired'); return; }
+    if (url === '/api/assets/asset-d/download') { res.writeHead(200, { 'content-type': 'video/mp4' }); res.end('mp4 again'); return; }
+    if (url === '/api/me') {
+      const ok = req.headers['x-api-key'] === 'vk_good';
+      res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(ok ? { data: { name: 'Studio Prova', credits: 42.5 } } : { error: 'no' })); return;
+    }
+    if (url.startsWith('/v1/models')) { res.writeHead(req.headers['x-api-key'] === 'sk-good' ? 200 : 401); res.end('{}'); return; }
+    res.writeHead(404); res.end('gone');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const envApi = process.env.VDESK_API_URL; const envAnth = process.env.VDESK_ANTHROPIC_URL;
+  process.env.VDESK_API_URL = local; process.env.VDESK_ANTHROPIC_URL = local;
+  try {
+    // P0 acceptance: two completed jobs and one failed → after a restart two files and one error
+    // you can recognise; checking again makes no duplicates; an expired link downloads the same
+    // asset again from its id, without regenerating.
+    await check('download states', async () => {
+      const q = createProject('Smoke download');
+      q.items = [{ kind: 'tool', id: 'w1', name: 'vivid_wait_jobs', input: {}, status: 'done', media: [
+        { url: `${local}/files/ok-a.mp4`, kind: 'video', assetId: 'asset-a' },
+        { url: `${local}/files/ok-b.mp4`, kind: 'video', assetId: 'asset-b' },
+        { url: `${local}/files/gone.mp4`, kind: 'video' },
+      ] }];
+      saveProject(q);
+      const events: string[] = [];
+      const push = (item: Project['items'][number]) => {
+        const i = q.items.findIndex((x) => x.id === item.id); if (i >= 0) q.items[i] = item;
+        if (item.kind === 'tool') events.push((item.media ?? []).map((m) => m.save ?? (m.path ? 'saved' : '-')).join(','));
+      };
+      await downloadResults(q, 'w1', push);
+      const vids = () => readdirSync(join(projectDir(q.slug), '05-lavorazione', 'video'));
+      const back = readProject(q.slug)!; // what a restart reads
+      const media = back.items[0].kind === 'tool' ? back.items[0].media ?? [] : [];
+      const saved = media.filter((m) => m.path && existsSync(m.path)).length;
+      const failed = media.filter((m) => m.save === 'failed');
+      if (!events.includes('saving,saving,saving')) throw new Error(`stato "in download" mancante: ${events.join(' | ')}`);
+      if (vids().length !== 2 || saved !== 2 || failed.length !== 1 || !/404/.test(failed[0].saveError ?? '')) throw new Error(JSON.stringify({ files: vids(), media }));
+      await downloadResults(q, 'w1', push);
+      if (vids().length !== 2) throw new Error(`duplicati: ${vids().join(', ')}`);
+      // Expired link: the same asset by its id.
+      q.items.push({ kind: 'tool', id: 'w2', name: 'vivid_job_status', input: {}, status: 'done', media: [{ url: `${local}/files/expired.mp4?sig=old`, kind: 'video', assetId: 'asset-d' }] });
+      await downloadResults(q, 'w2', push);
+      const d = q.items[1].kind === 'tool' ? q.items[1].media![0] : undefined;
+      if (!d?.path || readFileSync(d.path, 'utf8') !== 'mp4 again' || !hits.includes('/api/assets/asset-d/download')) throw new Error(`link scaduto: ${JSON.stringify(d)}`);
+      // Riprova download on the failed one, once the file is back: no regeneration, one more file.
+      const gone = q.items[0].kind === 'tool' ? q.items[0].media![2] : undefined;
+      q.items[0] = { ...q.items[0], media: (q.items[0] as { media: typeof media }).media.map((m) => (m === gone ? { ...m, url: `${local}/files/ok-c.mp4` } : m)) } as Project['items'][number];
+      await retryDownload(q, `${local}/files/ok-c.mp4`, () => {});
+      if (vids().length !== 4) throw new Error(`dopo riprova: ${vids().join(', ')}`);
+      // A download cut by quitting Desk reads as failed after the restart, with its retry.
+      const cut = readProject(q.slug)!;
+      if (cut.items[0].kind === 'tool') cut.items[0].media![0] = { ...cut.items[0].media![0], path: undefined, save: 'saving' };
+      markInterrupted(cut);
+      const m0 = cut.items[0].kind === 'tool' ? cut.items[0].media![0] : undefined;
+      if (m0?.save !== 'failed' || !/interrotto/.test(m0.saveError ?? '')) throw new Error(`interrotto: ${JSON.stringify(m0)}`);
+      return `2 salvati + 1 errore "${failed[0].saveError}" dopo il riavvio, nessun duplicato, link scaduto riscaricato dall'id, riprova ok`;
+    });
+    // P1: the settings check a key before saving it, and say what they found.
+    await check('key check', async () => {
+      const good = await checkKey('vivid', 'vk_good'); const bad = await checkKey('vivid', 'vk_bad');
+      const aGood = await checkKey('anthropic', 'sk-good'); const aBad = await checkKey('anthropic', 'sk-bad');
+      process.env.VDESK_API_URL = 'http://127.0.0.1:9'; // nobody listens: a network failure is no verdict
+      const off = await checkKey('vivid', 'vk_good');
+      process.env.VDESK_API_URL = local;
+      const ok = good.ok && /Studio Prova/.test(good.info ?? '') && /42,5/.test(good.info ?? '') && !bad.ok && bad.invalid && aGood.ok && aBad.invalid && !off.ok && !off.invalid;
+      if (!ok) throw new Error(JSON.stringify({ good, bad, aGood, aBad, off }));
+      return `${good.info} · rifiutata: ${bad.error} · senza rete: non giudicata`;
+    });
+  } finally {
+    if (envApi === undefined) delete process.env.VDESK_API_URL; else process.env.VDESK_API_URL = envApi;
+    if (envAnth === undefined) delete process.env.VDESK_ANTHROPIC_URL; else process.env.VDESK_ANTHROPIC_URL = envAnth;
+    server.close();
+  }
+  // P1: "Per questo turno" approves the turn's spending calls in this project only; the next turn asks.
+  await check('approve for turn', async () => {
+    const race = (p: Promise<boolean>) => Promise.race([p, new Promise<string>((r) => setTimeout(() => r('in attesa'), 150))]);
+    const a1 = holdApprovalForTest('smoke-turn-a', SPEND_REASON);
+    const a2 = holdApprovalForTest('smoke-turn-a', SPEND_REASON);
+    const b = holdApprovalForTest('smoke-turn-b', SPEND_REASON);
+    try {
+      answerPermission('smoke-turn-a', a1.requestId!, true, 'turn');
+      const r1 = await race(a1.answer), r2 = await race(a2.answer);
+      const later = holdApprovalForTest('smoke-turn-a', SPEND_REASON); // same turn, later call
+      const r3 = await race(later.answer);
+      const rb = await race(b.answer);
+      a1.done();
+      const next = holdApprovalForTest('smoke-turn-a', SPEND_REASON); // next turn
+      const r4 = await race(next.answer);
+      next.done();
+      if (r1 !== true || r2 !== true || r3 !== true || later.requestId || rb !== 'in attesa' || r4 !== 'in attesa') throw new Error(JSON.stringify({ r1, r2, r3, rb, r4 }));
+      return 'turno: 3 sì con un clic, B e il turno dopo chiedono';
+    } finally { approvePendingSpend('smoke-turn-b'); b.done(); }
+  });
+  // P1: with a cap, an unreadable balance makes the cap blind: the turn knows, so calls ask.
+  await check('blind cap', async () => {
+    const b = turnBudget(20, async () => { throw new Error('asked'); }, async () => null);
+    const ok = await b.check();
+    const seen = turnBudget(20, async () => true, async () => 100);
+    await seen.check();
+    const off = turnBudget(0, async () => true, async () => null);
+    await off.check();
+    if (!ok || !b.blind || seen.blind || seen.spent !== 0 || off.blind) throw new Error(JSON.stringify({ ok, blind: b.blind, seen: seen.blind, spent: seen.spent, off: off.blind }));
+    // Automatica does not answer the blind question for the user.
+    const h = holdApprovalForTest('smoke-blind', BLIND_REASON);
+    const n = approvePendingSpend('smoke-blind');
+    h.done();
+    if (n !== 0) throw new Error('Automatica ha approvato una chiamata a saldo illeggibile');
+    return 'saldo illeggibile → chiede, anche in automatico';
+  });
+
   writeFileSync(join(dir, 'sposta-me.txt'), 'x');
   // Listing tools needs no account, but vivid-mcp refuses to start without a key (CI has none).
   process.env.VIVID_API_KEY ??= 'vk_smoke';
@@ -409,7 +531,15 @@ window.__timelines = window.__timelines || {}; window.__timelines['smoke'] = tl;
   // P0: the draft and its attachments belong to the project they were written in.
   await check('draft per project', async () => {
     const js = (code: string) => win.webContents.executeJavaScript(code) as Promise<string>;
-    const go = (name: string) => js(`(() => { const b = [...document.querySelectorAll('.pitem')].find((x) => x.textContent.includes(${JSON.stringify(name)})); if (!b) return 'missing'; b.click(); return 'ok'; })()`);
+    // Waits for the project to be on screen (a fixed 800 ms wait flaked on a busy machine, 15/12).
+    const go = async (name: string) => {
+      const r = await js(`(() => { const b = [...document.querySelectorAll('.pitem')].find((x) => x.textContent.includes(${JSON.stringify(name)})); if (!b) return 'missing'; b.click(); return 'ok'; })()`);
+      for (let i = 0; r === 'ok' && i < 50; i++) {
+        if (await js(`document.querySelector('.ptitle')?.value === ${JSON.stringify(name)} ? 'on' : ''`)) break;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+      return r;
+    };
     const state = () => js(`JSON.stringify({ text: document.querySelector('.composer textarea')?.value ?? null, files: [...document.querySelectorAll('.attach-list .chip')].map((c) => c.firstChild?.textContent) })`);
     await js(`(() => {
       const t = document.querySelector('.composer textarea');
@@ -441,6 +571,39 @@ window.__timelines = window.__timelines || {}; window.__timelines['smoke'] = tl;
     if (v.folder !== projectDir(other.slug) || v.items !== 0) throw new Error(r);
     return r;
   });
+  // P1, in the window: the approval card names the project and offers "Per questo turno" / "Solo
+  // questa volta" (no global "Procedi sempre"); a result that failed to save says so, with its retry.
+  await check('approval card', async () => {
+    const js = <T,>(code: string) => win.webContents.executeJavaScript(code) as Promise<T>;
+    const q = createProject('Smoke conferma');
+    q.items = [{ kind: 'tool', id: 'f1', name: 'vivid_job_status', input: {}, status: 'done',
+      media: [{ url: 'https://example.invalid/v.mp4', kind: 'video', assetId: 'x1', save: 'failed', saveError: 'Il server ha risposto 404' }] }];
+    saveProject(q);
+    const h = holdApprovalForTest(q.slug, SPEND_REASON);
+    try {
+      await js(`localStorage.setItem('lastProject', ${JSON.stringify(q.slug)}); location.reload()`);
+      await new Promise((r) => setTimeout(r, 2500));
+      const ui = await js<string>(`JSON.stringify({
+        buttons: [...document.querySelectorAll('.perm-actions button')].map((b) => b.textContent.trim()),
+        facts: document.querySelector('.perm-facts')?.textContent ?? '',
+        saveErr: document.querySelector('.tool-save-err')?.textContent ?? '',
+        badge: !!document.querySelector('.thumb-save.failed'),
+      })`);
+      const u = JSON.parse(ui) as { buttons: string[]; facts: string; saveErr: string; badge: boolean };
+      const okUi = u.buttons.join('|') === 'No|Per questo turno|Solo questa volta' && u.facts.includes('Smoke conferma') && /404/.test(u.saveErr) && /Riprova download/.test(u.saveErr) && u.badge;
+      if (!okUi) throw new Error(ui);
+      await js(`[...document.querySelectorAll('.perm-actions button')].find((b) => b.textContent.trim() === 'Per questo turno').click(); 'ok'`);
+      const got = await Promise.race([h.answer, new Promise<string>((r) => setTimeout(() => r('nessuna risposta'), 2000))]);
+      const later = holdApprovalForTest(q.slug, SPEND_REASON);
+      const auto = await Promise.race([later.answer, new Promise<string>((r) => setTimeout(() => r('in attesa'), 150))]);
+      if (got !== true || auto !== true) throw new Error(`clic: ${got}, chiamata dopo: ${auto}`);
+      return `${u.buttons.join(' / ')} · ${u.facts.trim()}`;
+    } finally {
+      h.done();
+      await js(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); location.reload()`);
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  });
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'File')?.click()`).catch(() => {});
   await new Promise((r) => setTimeout(r, 1500));
   await check('file panel', async () => {
@@ -461,6 +624,39 @@ window.__timelines = window.__timelines || {}; window.__timelines['smoke'] = tl;
     if (!r.startsWith('ok')) throw new Error(r);
     await new Promise((res) => setTimeout(res, 800));
     return existsSync(join(dir, '02-brand-kit', 'sposta-me.txt')) && !existsSync(join(dir, 'sposta-me.txt')) ? 'moved' : false;
+  });
+  // P1: at the minimum window size the settings keep Salva on screen and the header stays inside its column.
+  await check('min window', async () => {
+    const js = <T,>(code: string) => win.webContents.executeJavaScript(code) as Promise<T>;
+    const before = win.getSize();
+    win.setSize(980, 640);
+    await js(`window.dispatchEvent(new Event('resize')); 'ok'`);
+    await new Promise((r) => setTimeout(r, 600));
+    const header = await js<string>(`(() => {
+      const top = document.querySelector('.top'), center = document.querySelector('.center').getBoundingClientRect();
+      const shown = [...top.children].filter((e) => getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0);
+      const right = Math.max(...shown.map((e) => e.getBoundingClientRect().right));
+      const menu = !!top.querySelector('.top-more') && getComputedStyle(top.querySelector('.top-more')).display !== 'none';
+      return JSON.stringify({ right: Math.round(right), edge: Math.round(center.right), menu, w: Math.round(center.width) });
+    })()`);
+    await js(`[...document.querySelectorAll('.link')].find((b) => b.textContent.trim() === 'Impostazioni')?.click(); 'ok'`);
+    await new Promise((r) => setTimeout(r, 500));
+    const modal = await js<string>(`(() => {
+      const save = [...document.querySelectorAll('.modal-actions button')].find((b) => b.textContent.trim() === 'Salva');
+      const num = document.querySelector('.modal-card input[type=number]');
+      const r = save?.getBoundingClientRect();
+      const bg = num ? getComputedStyle(num).backgroundColor : '';
+      return JSON.stringify({ bottom: r ? Math.round(r.bottom) : -1, vh: innerHeight, bg, scrolls: document.querySelector('.modal-body').scrollHeight > document.querySelector('.modal-body').clientHeight });
+    })()`);
+    writeFileSync(shot.replace(/\.png$/, '-980x640.png'), (await win.webContents.capturePage()).toPNG());
+    await js(`[...document.querySelectorAll('.modal-actions button')].find((b) => b.textContent.trim() === 'Annulla')?.click(); 'ok'`);
+    await new Promise((r) => setTimeout(r, 300));
+    writeFileSync(shot.replace(/\.png$/, '-980x640-chat.png'), (await win.webContents.capturePage()).toPNG());
+    win.setSize(before[0], before[1]);
+    const h = JSON.parse(header) as { right: number; edge: number; menu: boolean }; const m = JSON.parse(modal) as { bottom: number; vh: number; bg: string };
+    const white = /rgb\(25[0-5], 25[0-5], 25[0-5]\)/.test(m.bg);
+    if (h.right > h.edge + 1 || !h.menu || m.bottom < 0 || m.bottom > m.vh || white) throw new Error(`testata ${header} | impostazioni ${modal}`);
+    return `testata entro ${h.edge}px con menu ⋯ · Salva a ${m.bottom}/${m.vh}px · campo ${m.bg}`;
   });
   await check('screenshot', async () => { writeFileSync(shot, (await win.webContents.capturePage()).toPNG()); return shot; });
 

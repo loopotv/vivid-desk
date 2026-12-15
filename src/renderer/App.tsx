@@ -84,6 +84,8 @@ function MediaThumb({ m, onOpen, size = 'md' }: { m: Media; onOpen: (m: Media) =
       {m.kind === 'file' && <span className="thumb-glyph">⇩</span>}
       <span className="thumb-kind">{m.kind === 'image' ? 'IMG' : m.kind === 'video' ? 'VID' : m.kind === 'audio' ? 'AUD' : 'FILE'}</span>
       {isFinal(m.path) && <span className="thumb-final" title="In 06-definitivi">★</span>}
+      {m.save === 'saving' && <span className="thumb-save saving" title="In download in 05-lavorazione">↓</span>}
+      {m.save === 'failed' && <span className="thumb-save failed" title={`Download non riuscito: ${m.saveError ?? ''}. Aprila per riprovare.`}>!</span>}
     </button>
   );
 }
@@ -98,9 +100,16 @@ export type ToolKind = 'compare' | 'annotate' | 'text';
 interface LightboxProps {
   items: Media[]; index: number; slug?: string; tick: number;
   onIndex: (i: number) => void; onClose: () => void; onUse: (m: Media) => void; onMoved: (from: string, to: string | null) => void;
-  onTool: (kind: ToolKind, m: Media) => void;
+  onTool: (kind: ToolKind, m: Media) => void; onRetry: (m: Media) => void;
 }
-function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved, onTool }: LightboxProps) {
+/** Where a VIVID result stands on disk: in download, saved in the project, or failed with a retry. */
+function SaveState({ m, onRetry }: { m: Media; onRetry: (m: Media) => void }) {
+  if (m.save === 'saving') return <span className="save-state saving">In download…</span>;
+  if (m.save === 'failed') return <span className="save-state failed" title={m.saveError}>Download non riuscito{m.saveError ? `: ${m.saveError}` : ''} <button className="link" onClick={() => onRetry(m)}>Riprova download</button></span>;
+  if (m.path && m.url && !m.url.startsWith('vdesk-')) return <span className="save-state saved" title={m.path}>Salvato</span>;
+  return null;
+}
+function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved, onTool, onRetry }: LightboxProps) {
   const m = items[index];
   const [meta, setMeta] = useState('');
   const [sure, setSure] = useState(false);
@@ -161,6 +170,7 @@ function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved, 
         <div className="lightbox-bar">
           <span className="lb-name mono" title={m.path ?? m.url}>{name}</span>
           <span className="mono faint">{[meta, fmtSize(m.size), items.length > 1 ? `${index + 1} / ${items.length}` : ''].filter(Boolean).join(' · ')}</span>
+          <SaveState m={m} onRetry={onRetry} />
           {err && <span className="err small">{err}</span>}
           <span className="spacer" />
           {(m.kind === 'image' || m.kind === 'video' || m.kind === 'audio') && <button className="ghost" onClick={() => onUse(m)}>Usa nel messaggio</button>}
@@ -176,8 +186,9 @@ function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved, 
 }
 
 /* ---------- chat items ---------- */
-function ToolRow({ item, onOpen }: { item: Extract<ChatItem, { kind: 'tool' }>; onOpen: (m: Media) => void }) {
+function ToolRow({ item, onOpen, onRetry }: { item: Extract<ChatItem, { kind: 'tool' }>; onOpen: (m: Media) => void; onRetry: (m: Media) => void }) {
   const [open, setOpen] = useState(false);
+  const failed = (item.media ?? []).filter((m) => m.save === 'failed');
   return (
     <div className={`tool tool-${item.status}`}>
       <button className="tool-head" onClick={() => setOpen(!open)}>
@@ -196,6 +207,12 @@ function ToolRow({ item, onOpen }: { item: Extract<ChatItem, { kind: 'tool' }>; 
       )}
       {!!item.media?.length && showsResults(item.name) && (
         <div className="tool-media">{item.media.map((m) => <MediaThumb key={mediaKey(m)} m={m} onOpen={onOpen} />)}</div>
+      )}
+      {failed.length > 0 && (
+        <div className="tool-save-err">
+          {failed.length === 1 ? 'Un risultato non è stato salvato' : `${failed.length} risultati non sono stati salvati`} in 05-lavorazione{failed[0].saveError ? `: ${failed[0].saveError}` : ''}.
+          <button className="link" onClick={() => failed.forEach(onRetry)}>Riprova download</button>
+        </div>
       )}
     </div>
   );
@@ -221,7 +238,7 @@ function ProjectCost({ project }: { project: Project }) {
 
 function prettyJson(s: string) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } }
 
-function Item({ item, onOpen }: { item: ChatItem; onOpen: (m: Media) => void }) {
+function Item({ item, onOpen, onRetry }: { item: ChatItem; onOpen: (m: Media) => void; onRetry: (m: Media) => void }) {
   switch (item.kind) {
     case 'user':
       return (
@@ -233,7 +250,7 @@ function Item({ item, onOpen }: { item: ChatItem; onOpen: (m: Media) => void }) 
     case 'text':
       return item.text ? <div className="msg-text"><Markdown text={item.text} /></div> : null;
     case 'tool':
-      return <ToolRow item={item} onOpen={onOpen} />;
+      return <ToolRow item={item} onOpen={onOpen} onRetry={onRetry} />;
     case 'error':
       return <div className="msg-error">{item.text}</div>;
     case 'turn':
@@ -272,8 +289,11 @@ const modelName = (id: string) => MODEL_NAMES[id] ?? id.replace(/^vivid:/, '');
 function ModelSelect({ models, value, onChange, className }: { models: ModelOption[]; value: string; onChange: (id: string) => void; className?: string }) {
   const claude = models.filter((m) => m.engine === 'claude');
   const vivid = models.filter((m) => m.engine === 'vivid');
+  // The configured model stays visible when the catalogue does not list it (no key yet, offline).
+  const unknown = value && !models.some((m) => m.id === value);
   return (
     <select className={className} value={value} onChange={(e) => onChange(e.target.value)} title="Modello">
+      {unknown && <option value={value}>{modelName(value)} (da verificare)</option>}
       <optgroup label="Claude · abbonamento">{claude.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</optgroup>
       {vivid.length > 0 && <optgroup label="VIVID · crediti">{vivid.map((m) => <option key={m.id} value={m.id} title={m.note}>{m.label}</option>)}</optgroup>}
     </select>
@@ -423,6 +443,7 @@ function FilePanel({ project, tick, onOpen, onAttach }: { project: Project; tick
 }
 
 /* ---------- settings ---------- */
+type KeyCheck = { ok: boolean; invalid?: boolean; info?: string; error?: string };
 function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onClose: () => void; onSaved: (s: Settings) => void }) {
   const [vividKey, setVividKey] = useState('');
   const [anthropicKey, setAnthropicKey] = useState('');
@@ -431,63 +452,105 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
   const [confirmSpend, setConfirmSpend] = useState(settings.confirmSpend);
   const [advisor, setAdvisor] = useState(settings.advisor);
   const [turnCap, setTurnCap] = useState(String(settings.turnCreditCap));
+  /** Outcome of the last key check, per key: shown under the field. */
+  const [checks, setChecks] = useState<{ vivid?: KeyCheck; anthropic?: KeyCheck }>({});
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const vividModels = settings.models.filter((m) => m.engine === 'vivid');
+  const isVivid = model.startsWith('vivid:');
+  // The configured advisor stays visible when the catalogue does not list it (no key yet, offline).
+  const advisorUnknown = !!advisor && !vividModels.some((m) => m.id === advisor);
+  /**
+   * New keys are checked before they are saved: a key the service refuses is not saved and the
+   * panel says so; a check that cannot reach the service saves the key and says it is unverified.
+   */
   const save = async () => {
+    setSaving(true); setSaved(false);
+    const next: typeof checks = {};
+    if (vividKey) next.vivid = await desk.settings.checkKey('vivid', vividKey);
+    if (anthropicKey) next.anthropic = await desk.settings.checkKey('anthropic', anthropicKey);
+    setChecks(next);
     const patch: Record<string, unknown> = { model, effort, confirmSpend, advisor };
     const cap = Number(turnCap.replace(',', '.'));
     if (turnCap.trim() !== '' && Number.isFinite(cap) && cap >= 0) patch.turnCreditCap = cap;
-    if (vividKey) patch.vividKey = vividKey;
-    if (anthropicKey) patch.anthropicKey = anthropicKey;
+    if (vividKey && !next.vivid?.invalid) patch.vividKey = vividKey;
+    if (anthropicKey && !next.anthropic?.invalid) patch.anthropicKey = anthropicKey;
     onSaved(await desk.settings.set(patch));
-    onClose();
+    setSaving(false);
+    if (next.vivid && !next.vivid.invalid) setVividKey('');
+    if (next.anthropic && !next.anthropic.invalid) setAnthropicKey('');
+    // With a key checked the panel stays open on the verdict; otherwise it closes as before.
+    if (next.vivid || next.anthropic) setSaved(true); else onClose();
   };
+  const remove = async (kind: 'vivid' | 'anthropic') => {
+    onSaved(await desk.settings.set(kind === 'vivid' ? { vividKey: '' } : { anthropicKey: '' }));
+    setChecks((c) => ({ ...c, [kind]: { ok: true, info: 'Key rimossa' } }));
+  };
+  const verdict = (c?: KeyCheck) => c && (
+    <span className={`key-check ${c.ok ? 'ok' : c.invalid ? 'bad' : 'warn'}`}>
+      {c.ok ? `✓ ${c.info === 'Key rimossa' ? c.info : `Key valida${c.info ? ` · ${c.info}` : ''}`}` : c.invalid ? `✕ ${c.error}: non l'ho salvata` : `! ${c.error}. L'ho salvata senza verifica`}
+    </span>
+  );
   return (
     <div className="modal" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="eyebrow">Impostazioni</div>
-        <label>API key VIVID
-          <input type="password" placeholder={settings.hasVividKey ? (settings.vividKeySource === 'env' ? 'presa da VIVID_API_KEY' : '•••• salvata') : 'vk_…'} value={vividKey} onChange={(e) => setVividKey(e.target.value)} />
-          <small>Da vividai.tv → Impostazioni → API key. {desk.platform === 'darwin' ? 'Resta cifrata nel portachiavi del Mac.' : desk.platform === 'win32' ? 'Resta cifrata con la protezione dati di Windows.' : 'Resta cifrata sul computer.'}</small>
-        </label>
-        <label>API key Anthropic {settings.claudeLogin ? '(facoltativa)' : '(per i modelli Claude)'}
-          <input type="password" placeholder={settings.hasAnthropicKey ? '•••• salvata' : 'sk-ant-…'} value={anthropicKey} onChange={(e) => setAnthropicKey(e.target.value)} />
-          <small>{settings.claudeLogin ? "Vuota = usa l'accesso di Claude Code già fatto su questo computer." : 'Da console.anthropic.com. Senza key usa i modelli VIVID, pagati in crediti.'}</small>
-          {settings.hasAnthropicKey && <button className="link" onClick={async () => onSaved(await desk.settings.set({ anthropicKey: '' }))}>Rimuovi la key salvata</button>}
-        </label>
-        <div className="row2">
-          <label>Modello
-            <ModelSelect models={settings.models} value={model} onChange={setModel} />
-            <small>{settings.models.find((m) => m.id === model)?.engine === 'vivid' ? `Pagato in crediti VIVID${settings.models.find((m) => m.id === model)?.note ? ` (${settings.models.find((m) => m.id === model)?.note})` : ''}.` : settings.hasAnthropicKey ? 'Con la tua API key Anthropic.' : settings.claudeLogin ? 'Con il tuo accesso Claude.' : 'Serve la API key Anthropic qui sopra.'}</small>
+        <div className="modal-body">
+          <label>API key VIVID
+            <input type="password" placeholder={settings.hasVividKey ? (settings.vividKeySource === 'env' ? 'presa da VIVID_API_KEY' : '•••• salvata') : 'vk_…'} value={vividKey} onChange={(e) => setVividKey(e.target.value)} />
+            <small>Da vividai.tv → Impostazioni → API key. {desk.platform === 'darwin' ? 'Resta cifrata nel portachiavi del Mac.' : desk.platform === 'win32' ? 'Resta cifrata con la protezione dati di Windows.' : 'Resta cifrata sul computer.'}</small>
+            {verdict(checks.vivid)}
+            {settings.vividKeySource === 'settings' && <button className="link" onClick={() => void remove('vivid')}>Rimuovi la key salvata</button>}
           </label>
-          <label>Ragionamento
-            <select value={effort} onChange={(e) => setEffort(e.target.value as Settings['effort'])}>
-              <option value="low">basso</option><option value="medium">medio</option><option value="high">alto</option><option value="xhigh">molto alto</option>
-            </select>
+          <label>API key Anthropic {settings.claudeLogin ? '(facoltativa)' : '(per i modelli Claude)'}
+            <input type="password" placeholder={settings.hasAnthropicKey ? '•••• salvata' : 'sk-ant-…'} value={anthropicKey} onChange={(e) => setAnthropicKey(e.target.value)} />
+            <small>{settings.claudeLogin ? "Vuota = usa l'accesso di Claude Code già fatto su questo computer." : 'Da console.anthropic.com. Senza key usa i modelli VIVID, pagati in crediti.'}</small>
+            {verdict(checks.anthropic)}
+            {settings.hasAnthropicKey && <button className="link" onClick={() => void remove('anthropic')}>Rimuovi la key salvata</button>}
           </label>
+          <div className="row2">
+            <label>Modello
+              <ModelSelect models={settings.models} value={model} onChange={setModel} />
+              <small>{isVivid ? `Pagato in crediti VIVID${settings.models.find((m) => m.id === model)?.note ? ` (${settings.models.find((m) => m.id === model)?.note})` : ''}.` : settings.hasAnthropicKey ? 'Con la tua API key Anthropic.' : settings.claudeLogin ? 'Con il tuo accesso Claude.' : 'Serve la API key Anthropic qui sopra.'}</small>
+            </label>
+            <label>Ragionamento
+              <select value={effort} onChange={(e) => setEffort(e.target.value as Settings['effort'])}>
+                <option value="low">basso</option><option value="medium">medio</option><option value="high">alto</option><option value="xhigh">molto alto</option>
+              </select>
+            </label>
+          </div>
+          {isVivid && (
+            <label>Consulente
+              <select value={advisor} onChange={(e) => setAdvisor(e.target.value)}>
+                <option value="">nessuno</option>
+                {advisorUnknown && <option value={advisor}>{modelName(advisor)} (da verificare)</option>}
+                {vividModels.filter((m) => m.id !== model).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+              <small>{advisor && advisor !== model ? `Il modello che lavora gli chiede le decisioni creative e quelle che costano: il lavoro di routine resta sul modello economico.${advisorUnknown ? ' Non è ancora nel catalogo che vedo: lo verifico quando la key VIVID funziona.' : ''}` : 'Il modello lavora e decide da solo.'}</small>
+            </label>
+          )}
+          <label>Avvisami dopo
+            <span className="cap-row"><input type="number" min={0} step={5} value={turnCap} onChange={(e) => setTurnCap(e.target.value)} /> crediti per turno</span>
+            <small>{Number(turnCap) > 0 ? `Tra una chiamata e l'altra controllo il saldo: passati ${turnCap} crediti (modelli e generazioni insieme) ti chiedo se continuare, anche in modalità automatica. È un avviso, non un blocco: la chiamata che supera la soglia è già spesa. Se il saldo non si legge, ogni generazione chiede conferma.` : 'Nessun avviso: il turno va avanti finché non ha finito.'}</small>
+          </label>
+          <label className="check"><input type="checkbox" checked={confirmSpend} onChange={(e) => setConfirmSpend(e.target.checked)} /> Chiedimi conferma prima di ogni generazione che spende crediti</label>
+          <small>I passaggi del modello VIVID e le domande al consulente spendono crediti senza chiedere ogni volta: contano nell'avviso qui sopra e nel totale del progetto.</small>
+          <small className="faint mono">Progetti in {settings.projectsDir}</small>
         </div>
-        {settings.models.find((m) => m.id === model)?.engine === 'vivid' && (
-          <label>Consulente
-            <select value={advisor} onChange={(e) => setAdvisor(e.target.value)}>
-              <option value="">nessuno</option>
-              {vividModels.filter((m) => m.id !== model).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-            </select>
-            <small>{advisor && advisor !== model ? 'Il modello che lavora gli chiede le decisioni creative e quelle che costano: il lavoro di routine resta sul modello economico.' : 'Il modello lavora e decide da solo.'}</small>
-          </label>
-        )}
-        <label>Tetto crediti per turno
-          <input type="number" min={0} step={5} value={turnCap} onChange={(e) => setTurnCap(e.target.value)} />
-          <small>{Number(turnCap) > 0 ? `Quando un turno supera ${turnCap} crediti (modelli e generazioni insieme) ti chiede se continuare, anche in modalità automatica.` : 'Nessun tetto: il turno va avanti finché non ha finito.'}</small>
-        </label>
-        <label className="check"><input type="checkbox" checked={confirmSpend} onChange={(e) => setConfirmSpend(e.target.checked)} /> Chiedimi conferma prima di ogni chiamata che spende crediti</label>
-        <small className="faint mono">Progetti in {settings.projectsDir}</small>
-        <div className="modal-actions"><button className="ghost" onClick={onClose}>Annulla</button><button className="primary" onClick={save}>Salva</button></div>
+        <div className="modal-actions">
+          {saved && <span className="faint small">Impostazioni salvate.</span>}
+          <span className="spacer" />
+          <button className="ghost" onClick={onClose}>{saved ? 'Chiudi' : 'Annulla'}</button>
+          <button className="primary" disabled={saving} onClick={() => void save()}>{saving ? 'Verifico…' : 'Salva'}</button>
+        </div>
       </div>
     </div>
   );
 }
 
 /* ---------- app ---------- */
-interface Permission { requestId: string; tool: string; input: unknown; reason: string }
+interface Permission { requestId: string; tool: string; input: unknown; reason: string; project?: string; spent?: number | null }
+const isSpend = (reason: string) => reason.startsWith('Spende crediti');
 
 const STARTERS = [
   'Ho una foto del prodotto: fammi 3 scatti per la scheda e-commerce su fondo chiaro',
@@ -551,6 +614,7 @@ export function App() {
     addEventListener('pointermove', move); addEventListener('pointerup', up);
   };
   const [showSettings, setShowSettings] = useState(false);
+  const moreRef = useRef<HTMLDetailsElement>(null);
   const [tab, setTab] = useState<'media' | 'files'>('media');
   const [fileTick, setFileTick] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
@@ -604,7 +668,7 @@ export function App() {
       setBusy(e.busy);
       if (!e.busy) { setPerms([]); refreshAccount(); refreshProjects(); setFileTick((x) => x + 1); }
     } else if (e.type === 'permission') {
-      setPerms((ps) => [...ps, { requestId: e.requestId, tool: e.tool, input: e.input, reason: e.reason }]);
+      setPerms((ps) => [...ps, { requestId: e.requestId, tool: e.tool, input: e.input, reason: e.reason, project: e.project, spent: e.spent }]);
     } else if (e.type === 'cost') {
       setProject((p) => p && ({ ...p, costUsd: e.costUsd, credits: e.credits, jobTotal: e.jobCredits }));
     }
@@ -652,6 +716,13 @@ export function App() {
     setLightbox(i >= 0 ? { items: media, index: i } : { items: [m], index: 0 });
   };
   const openList = (items: Media[], index: number) => setLightbox({ items, index });
+  /** "Riprova download": main fetches the same asset again; the rows update as it goes. */
+  const retry = async (m: Media) => {
+    if (!project) return;
+    const p = (await desk.results.retry(project.slug, mediaKey(m))) as Project;
+    setProject((cur) => (cur && cur.slug === p.slug ? { ...cur, items: p.items, pastMedia: p.pastMedia } : cur));
+    setFileTick((x) => x + 1);
+  };
   /** A file was promoted (to = new path) or trashed (to = null): previews follow it. */
   const onMoved = async (from: string, to: string | null) => {
     setLightbox((lb) => {
@@ -673,9 +744,11 @@ export function App() {
    */
   const setAuto = async (on: boolean) => {
     setSettings(await desk.settings.set({ confirmSpend: !on }, project?.slug));
-    if (on) setPerms((ps) => ps.filter((p) => p.reason !== 'Spende crediti'));
+    if (on) setPerms((ps) => ps.filter((p) => p.reason !== 'Spende crediti'));  // the blind-cap ones keep asking
     refreshProjects();
   };
+
+  const newChat = async () => { if (project) setProject(await desk.projects.newSession(project.slug)); };
 
   const openFolder = async () => {
     const p = (await desk.projects.openFolder()) as Project | null;
@@ -717,10 +790,11 @@ export function App() {
     await desk.agent.send(p.slug, t, sent);
   };
 
-  const answer = (requestId: string, ok: boolean) => {
+  /** scope 'turn': this call and every spending call of the same turn, in this project only. */
+  const answer = (requestId: string, ok: boolean, scope: 'once' | 'turn' = 'once') => {
     if (!project) return;
-    void desk.agent.permission(project.slug, requestId, ok);
-    setPerms((ps) => ps.filter((x) => x.requestId !== requestId));
+    void desk.agent.permission(project.slug, requestId, ok, scope);
+    setPerms((ps) => ps.filter((x) => x.requestId !== requestId && !(scope === 'turn' && ok && isSpend(x.reason))));
     setTimeout(refreshProjects, 100);
   };
 
@@ -818,8 +892,16 @@ export function App() {
           {project && <>
             {settings && <ModelSelect className="model-pick" models={settings.models} value={settings.model} onChange={(id) => void setModel(id)} />}
             <ProjectCost project={project} />
-            <button className="ghost" onClick={() => desk.projects.reveal(project.slug)}>{REVEAL}</button>
-            <button className="ghost" disabled={busy} onClick={async () => setProject(await desk.projects.newSession(project.slug))}>Nuova chat</button>
+            <button className="ghost top-wide" onClick={() => desk.projects.reveal(project.slug)}>{REVEAL}</button>
+            <button className="ghost top-wide" disabled={busy} onClick={() => void newChat()}>Nuova chat</button>
+            {/* Narrow chat column: the secondary actions fold into a menu (styles.css, container query). */}
+            <details className="top-more" ref={moreRef}>
+              <summary className="ghost" title="Altre azioni">⋯</summary>
+              <div className="top-menu">
+                <button onClick={() => { moreRef.current?.removeAttribute('open'); void desk.projects.reveal(project.slug); }}>Mostra in {REVEAL}</button>
+                <button disabled={busy} onClick={() => { moreRef.current?.removeAttribute('open'); void newChat(); }}>Nuova chat</button>
+              </div>
+            </details>
           </>}
         </header>
 
@@ -833,7 +915,7 @@ export function App() {
             </div>
           )}
           <div className="thread">
-            {project?.items.map((it) => <Item key={it.id} item={it} onOpen={openMedia} />)}
+            {project?.items.map((it) => <Item key={it.id} item={it} onOpen={openMedia} onRetry={(m) => void retry(m)} />)}
             {busy && perms.length === 0 && <Thinking {...activity(project?.items ?? [])} />}
           </div>
         </div>
@@ -846,11 +928,17 @@ export function App() {
                 <div key={p.requestId} className="perm">
                   <div className="perm-head"><span className="perm-dot" />Serve la tua conferma per continuare</div>
                   <div className="perm-title">{p.reason}: <strong>{label(p.tool)}</strong></div>
+                  {isSpend(p.reason) && (
+                    <div className="perm-facts small">
+                      <span>Progetto <strong>{p.project ?? project?.name}</strong></span>
+                      <span>{typeof p.spent === 'number' ? `Questo turno ha speso finora ${p.spent.toLocaleString('it-IT', { maximumFractionDigits: 2 })} crediti${settings?.turnCreditCap ? ` (avviso dopo ${settings.turnCreditCap})` : ''}` : 'Il costo della chiamata dipende da modello e durata: lo trovi nei Dettagli e nel listino modelli'}</span>
+                    </div>
+                  )}
                   <details><summary>Dettagli</summary><pre>{typeof (p.input as { command?: unknown })?.command === 'string' ? (p.input as { command: string }).command : JSON.stringify(p.input, null, 2)}</pre></details>
                   <div className="perm-actions">
                     <button className="ghost" onClick={() => answer(p.requestId, false)}>No</button>
-                    {p.reason === 'Spende crediti' && <button className="ghost" onClick={() => void setAuto(true)} title="Procede con questa e con le prossime chiamate che spendono crediti, in tutti i progetti, finché non spegni Automatica. Le conferme già in attesa negli altri progetti restano da dare lì.">Procedi sempre</button>}
-                    <button className="primary go" onClick={() => answer(p.requestId, true)}>Procedi</button>
+                    {isSpend(p.reason) && <button className="ghost" onClick={() => answer(p.requestId, true, 'turn')} title="Questa e le prossime chiamate che spendono crediti, solo in questo progetto e solo fino alla fine di questo turno. Il prossimo messaggio torna a chiedere. Per procedere sempre c'è Automatica.">Per questo turno</button>}
+                    <button className="primary go" onClick={() => answer(p.requestId, true)}>{isSpend(p.reason) ? 'Solo questa volta' : 'Procedi'}</button>
                   </div>
                 </div>
               ))}
@@ -871,7 +959,7 @@ export function App() {
           {settings && (
             <div className="composer-meta">
                 <button className={`auto ${settings.confirmSpend ? '' : 'on'}`} onClick={() => void setAuto(settings.confirmSpend)}
-                  title={settings.confirmSpend ? 'Ora chiede conferma prima di ogni chiamata che spende crediti. Clic: da qui in poi procede da solo, in tutti i progetti (le conferme già in attesa negli altri progetti restano da dare lì).' : 'Procede da solo con le chiamate che spendono crediti. Clic: torna a chiedere conferma.'}>
+                  title={settings.confirmSpend ? 'Ora chiede conferma prima di ogni generazione che spende crediti. Clic: da qui in poi procede da solo, in tutti i progetti (le conferme già in attesa negli altri progetti restano da dare lì). Il modello VIVID e il consulente spendono a ogni passaggio senza chiedere.' : 'Procede da solo con le generazioni che spendono crediti; chiede comunque quando non riesce a leggere il saldo. Clic: torna a chiedere conferma.'}>
                   <span className="auto-knob" />Automatica
                 </button>
             </div>
@@ -895,7 +983,7 @@ export function App() {
       </aside>
 
       {dragging && <div className="dropzone"><span>Rilascia per allegare</span></div>}
-      {lightbox && <Lightbox items={lightbox.items} index={lightbox.index} slug={project?.slug} tick={fileTick} onIndex={(index) => setLightbox((lb) => lb && { ...lb, index })} onClose={() => setLightbox(null)} onUse={useMedia} onMoved={(f, t) => void onMoved(f, t)}
+      {lightbox && <Lightbox items={lightbox.items.map((x) => media.find((y) => mediaKey(y) === mediaKey(x)) ?? x)} index={lightbox.index} onRetry={(m) => void retry(m)} slug={project?.slug} tick={fileTick} onIndex={(index) => setLightbox((lb) => lb && { ...lb, index })} onClose={() => setLightbox(null)} onUse={useMedia} onMoved={(f, t) => void onMoved(f, t)}
         onTool={(kind, m) => { setLightbox(null); setTool({ kind, m }); }} />}
       {tool && (
         <div className="tool-layer">

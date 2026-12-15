@@ -133,3 +133,31 @@ export function setSettings(p: SettingsPatch): Settings {
   writeStored(s);
   return getSettings();
 }
+
+export interface KeyCheck { ok: boolean; /** The service refused the key (401/403): not saved. */ invalid?: boolean; info?: string; error?: string }
+
+/**
+ * Checks a key before it is saved, so the settings can say "valida" or why not (0.6.5 saved it
+ * silently and the first message found out). Network trouble is not a verdict on the key.
+ */
+export async function checkKey(kind: 'vivid' | 'anthropic', key: string): Promise<KeyCheck> {
+  const k = key.trim();
+  if (!k) return { ok: false, invalid: true, error: 'Key vuota' };
+  try {
+    if (kind === 'vivid') {
+      const r = await fetch(`${getSettings().apiUrl}/api/me`, { headers: { 'X-API-Key': k }, signal: AbortSignal.timeout(10_000) });
+      if (r.status === 401 || r.status === 403) return { ok: false, invalid: true, error: 'VIVID non riconosce questa key' };
+      if (!r.ok) return { ok: false, error: `VIVID ha risposto ${r.status}` };
+      const j = (await r.json()) as { data?: { name?: string; email?: string; credits?: number } };
+      const credits = typeof j.data?.credits === 'number' ? `${j.data.credits.toLocaleString('it-IT', { maximumFractionDigits: 2 })} crediti` : '';
+      return { ok: true, info: [j.data?.name || j.data?.email, credits].filter(Boolean).join(' · ') };
+    }
+    const base = process.env.VDESK_ANTHROPIC_URL ?? 'https://api.anthropic.com';
+    const r = await fetch(`${base}/v1/models?limit=1`, { headers: { 'x-api-key': k, 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(10_000) });
+    if (r.status === 401 || r.status === 403) return { ok: false, invalid: true, error: 'Anthropic non riconosce questa key' };
+    if (!r.ok) return { ok: false, error: `Anthropic ha risposto ${r.status}` };
+    return { ok: true, info: 'Anthropic' };
+  } catch (e) {
+    return { ok: false, error: `Non riesco a verificarla (${e instanceof Error ? e.message : String(e)})` };
+  }
+}
