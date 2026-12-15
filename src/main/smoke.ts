@@ -822,6 +822,38 @@ parent.postMessage({ vdeskPreview: out }, '*');
       resetKeysForTest();
     }
   });
+  // 0.7.1: the "thinking" orb animated filters in 3D and the compositor grew by ~6 GB in 12 s (sandbox) until the renderer died.
+  await check('thinking memory', async () => {
+    const pid = win.webContents.getOSProcessId();
+    const ws = () => Math.round((app.getAppMetrics().find((m) => m.pid === pid)?.memory.workingSetSize ?? 0) / 1024);
+    const before = ws();
+    win.webContents.send('agent:event', { type: 'busy', slug: p.slug, busy: true });
+    await new Promise((r) => setTimeout(r, 1500));
+    const shown = await win.webContents.executeJavaScript(`!!document.querySelector('.orb')`) as boolean;
+    const box = JSON.parse(await win.webContents.executeJavaScript(`JSON.stringify(document.querySelector('.thinking')?.getBoundingClientRect() ?? null)`) as string) as { x: number; y: number; width: number; height: number } | null;
+    if (box) writeFileSync(shot.replace(/\.png$/, '-thinking.png'), (await win.webContents.capturePage({ x: Math.max(0, Math.floor(box.x) - 8), y: Math.max(0, Math.floor(box.y) - 8), width: Math.ceil(box.width) + 16, height: Math.ceil(box.height) + 16 })).resize({ width: (Math.ceil(box.width) + 16) * 3 }).toPNG());
+    let peak = before;
+    for (let i = 0; i < 12; i++) { await new Promise((r) => setTimeout(r, 2000)); peak = Math.max(peak, ws()); }
+    win.webContents.send('agent:event', { type: 'busy', slug: p.slug, busy: false });
+    if (!shown) throw new Error('la sfera non è comparsa');
+    if (peak - before > 200) throw new Error(`memoria della finestra da ${before} a ${peak} MB in 25 s di "al lavoro"`);
+    return `sfera per 25 s: da ${before} a ${peak} MB`;
+  });
+  // 0.7.1: a dead renderer is logged and the window comes back with a notice, instead of staying blank.
+  await check('renderer crash recovery', async () => {
+    const log = join(app.getPath('userData'), 'logs', 'desk.log');
+    const before = existsSync(log) ? readFileSync(log, 'utf8').length : 0;
+    const loaded = new Promise((r) => win.webContents.once('did-finish-load', () => r(true)));
+    win.webContents.forcefullyCrashRenderer();
+    const back = await Promise.race([loaded, new Promise((r) => setTimeout(() => r(false), 15000))]);
+    if (!back) throw new Error('la finestra non si è riaperta');
+    let notice = '';
+    for (let i = 0; i < 20 && !notice; i++) { await new Promise((r) => setTimeout(r, 250)); notice = await win.webContents.executeJavaScript(`document.querySelector('[data-desk-notice]')?.textContent ?? ''`) as string; }
+    const added = existsSync(log) ? readFileSync(log, 'utf8').slice(before) : '';
+    if (!/riaperta/.test(notice) || !/renderer chiuso/.test(added)) throw new Error(`avviso "${notice}" · log "${added.slice(0, 160)}"`);
+    await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-desk-notice] .link')].find((b) => b.textContent.trim() === 'Chiudi')?.click(); 'ok'`);
+    return `riaperta con avviso, log: ${added.trim().split(' | ')[0].slice(0, 90)}`;
+  });
   await check('screenshot', async () => { writeFileSync(shot, (await win.webContents.capturePage()).toPNG()); return shot; });
 
   const failed = results.filter((r) => !r.ok);

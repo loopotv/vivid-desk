@@ -573,6 +573,9 @@ export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
+  /** After a renderer crash the window is reopened: say so, and that the work went on. */
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => { void desk.notice().then(setNotice); }, []);
   const [perms, setPerms] = useState<Permission[]>([]);
   /**
    * The composer belongs to the project on screen: text and attachments are kept per project
@@ -890,6 +893,12 @@ export function App() {
       </aside>
 
       <main className="center">
+        {notice && (
+          <div className="desk-notice" role="status" data-desk-notice>
+            <span>{notice} Il lavoro in corso è continuato: la chat qui sotto è aggiornata.</span>
+            <button className="link" onClick={() => setNotice(null)}>Chiudi</button>
+          </div>
+        )}
         <header className="top">
           {project ? (
             <input className="ptitle" value={project.name} onChange={(e) => setProject({ ...project, name: e.target.value })}

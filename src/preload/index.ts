@@ -69,6 +69,8 @@ const api = {
     graphicSave: (bytes: Uint8Array) => ipcRenderer.invoke('graphic:save', bytes) as Promise<void>,
   },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),
+  /** Set after the window was reopened because its renderer died. */
+  notice: () => ipcRenderer.invoke('desk:notice') as Promise<string | null>,
   platform: process.platform as string,
   /** True in a sandboxed renderer (0.7.0): the smoke test checks it. */
   sandboxed: !!(process as unknown as { sandboxed?: boolean }).sandboxed,

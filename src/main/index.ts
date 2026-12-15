@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, protocol, session, shell, ShareMenu } from 'electron';
-import { existsSync, mkdtempSync, readdirSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +50,34 @@ function notifyApproval(slug: string, reason: string, tool: string) {
   n.show();
 }
 
+/** Desk's own log: userData/logs/desk.log (renderer crashes, with the memory of each process). */
+function deskLog(msg: string) {
+  try {
+    const dir = join(app.getPath('userData'), 'logs');
+    mkdirSync(dir, { recursive: true });
+    const mem = app.getAppMetrics().map((m) => `${m.type}:${Math.round(m.memory.workingSetSize / 1024)}MB`).join(' ');
+    appendFileSync(join(dir, 'desk.log'), `${new Date().toISOString()} ${app.getVersion()} ${msg} | ${mem}\n`);
+  } catch { /* no log, no harm */ }
+}
+const goneAt: number[] = [];
+let goneNotice: string | null = null;
+function onRendererGone(d: Electron.RenderProcessGoneDetails) {
+  deskLog(`renderer chiuso: ${d.reason} (exit ${d.exitCode})`);
+  if (d.reason === 'clean-exit' || !win || win.isDestroyed()) return;
+  if (process.env.VDESK_STRESS) return; // the stress test wants to see it die
+  const now = Date.now();
+  while (goneAt.length && now - goneAt[0] > 120_000) goneAt.shift();
+  goneAt.push(now);
+  if (goneAt.length > 3) {
+    void dialog.showMessageBox(win, { type: 'error', message: 'La finestra di Desk continua a chiudersi', detail: `Si è chiusa ${goneAt.length} volte in due minuti (${d.reason}). Il lavoro in corso è salvato nel progetto: chiudi e riapri Desk. Il motivo è in ${join(app.getPath('userData'), 'logs', 'desk.log')}.` });
+    return;
+  }
+  goneNotice = d.reason === 'oom' ? 'La finestra di Desk aveva finito la memoria ed è stata riaperta.' : `La finestra di Desk si era chiusa (${d.reason}) ed è stata riaperta.`;
+  win.webContents.reload();
+}
+/** The window asks once it is up: a notice to show after it was reopened. */
+ipcMain.handle('desk:notice', () => { const n = goneNotice; goneNotice = null; return n; });
+
 /** The app's own page: the dev server, or index.html of the build. */
 function isAppUrl(url: string): boolean {
   if (process.env.ELECTRON_RENDERER_URL) return url.startsWith(process.env.ELECTRON_RENDERER_URL);
@@ -72,6 +100,11 @@ function createWindow() {
     const ok = externalUrl(url); if (ok) void shell.openExternal(ok);
   });
   win.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  // 15/12/2026: the window's renderer died after a long turn and stayed blank while the turn went on.
+  // Now the reason goes to logs/desk.log and the window reloads (the turn and the project live in main).
+  win.webContents.on('render-process-gone', (_e, d) => onRendererGone(d));
+  win.webContents.on('unresponsive', () => deskLog('finestra non risponde'));
+  win.webContents.on('responsive', () => deskLog('finestra di nuovo reattiva'));
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL);
   else void win.loadFile(join(here, '../renderer/index.html'));
   win.on('closed', () => { win = null; });
@@ -443,6 +476,7 @@ void app.whenReady().then(() => {
   createWindow();
   if (process.env.VDESK_TEST_PROMPT) void selfTest(process.env.VDESK_TEST_PROMPT);
   else if (process.env.VDESK_SMOKE) void import('./smoke').then((m) => m.smoke(win!, process.env.VDESK_SMOKE!));
+  else if (process.env.VDESK_STRESS) void import('./stress').then((m) => m.stress(win!, process.env.VDESK_STRESS!, (e) => win?.webContents.send('agent:event', e)));
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 // Every window (the hidden render ones too): no webviews, no pop-ups.
