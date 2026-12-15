@@ -1,13 +1,16 @@
 import { app, nativeImage, type BrowserWindow } from 'electron';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createProject, projectDir } from './projects';
-import { applyLayout, moveInto, promote } from './layout';
+import { createProject, listProjects, newSession, openFolder, projectDir, readProject, saveProject, type Project } from './projects';
+import { applyLayout, moveInto, producesResults, promote } from './layout';
 import { runLocalTool } from './local-tools';
 import { advisorBrief, closeTurn, fitTurn, mcpToolNames, sandboxPathError, sandboxPaths, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
 import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
-import { vividStdio } from './agent';
+import { approvePendingSpend, holdApprovalForTest, pendingPermissions, SPEND_REASON, vividStdio } from './agent';
+import { extractMedia, jobCredits, jsonBlocks } from './media';
+import { uniqueMedia } from '../shared/results';
+import { nextVersion } from './timeline-tools';
 import { emptyProjectFile, openHeadlessProject } from 'vivid-editor-core';
 import { alphaBackend, probeMedia, renderTimeline, samplePixels } from './render-timeline';
 import { probeGraphicFrame, renderGraphic } from './graphics';
@@ -144,11 +147,96 @@ export async function smoke(win: BrowserWindow, shot: string) {
     if (!(await off.check())) throw new Error('cap 0 blocked');
     return asked.join(' | ');
   });
+
+  /* ---------- 0.6.5: the audit of 15/12/2026 ---------- */
+  // P0: vivid_wait_jobs answers with text + one JSON per job. Its videos must reach Risultati and the
+  // disk like a direct vivid_job_status, and each job's credits count once.
+  await check('wait jobs results', async () => {
+    const job = (id: string, ok: boolean) => JSON.stringify({ jobId: id, type: 'video_ugc', status: ok ? 'completed' : 'failed', creditsUsed: ok ? 12 : 0,
+      ...(ok ? { assetId: `asset-${id}`, downloadUrl: `https://api.vividai.tv/api/assets/asset-${id}/download?sig=x{y}` } : { error: 'provider {timeout}' }) }, null, 2);
+    const out = await waitJobs(async (_t, a) => job(String(a.jobId), a.jobId !== 'c'), { jobIds: ['a', 'b', 'c'] }, new AbortController().signal, 1);
+    const direct = extractMedia('vivid_job_status', job('a', true));
+    const waited = extractMedia('vivid_job_status', out);
+    const credits = jobCredits(out);
+    const prose = jsonBlocks('nessun json {qui} né [là] e una graffa aperta {');
+    if (direct.length !== 1) throw new Error(`diretto: ${direct.length}`);
+    if (waited.length !== 2 || waited.some((m) => !m.assetId?.startsWith('asset-'))) throw new Error(`attesa: ${JSON.stringify(waited)}`);
+    if (JSON.stringify(credits) !== '{"a":12,"b":12,"c":0}') throw new Error(`crediti ${JSON.stringify(credits)}`);
+    if (!producesResults('vivid_wait_jobs')) throw new Error('wait_jobs non salva in 05-lavorazione');
+    if (prose.length) throw new Error(`testo letto come JSON: ${JSON.stringify(prose)}`);
+    return `2 video da 3 job (1 fallito), ${Object.values(credits).reduce((x, y) => x + y, 0)} crediti`;
+  });
+  // P0: Automatica switched on in one chat approves the spend waiting THERE, not in other projects.
+  await check('auto scope', async () => {
+    const a = holdApprovalForTest('smoke-auto-a', SPEND_REASON);
+    const b = holdApprovalForTest('smoke-auto-b', SPEND_REASON);
+    try {
+      const n = approvePendingSpend('smoke-auto-a');
+      const okA = await Promise.race([a.answer, new Promise<string>((r) => setTimeout(() => r('timeout'), 200))]);
+      const waitingB = pendingPermissions('smoke-auto-b').length;
+      if (n !== 1 || okA !== true || waitingB !== 1) throw new Error(`approvati ${n}, A=${okA}, B in attesa ${waitingB}`);
+      return 'A approvato, B ancora in attesa';
+    } finally { approvePendingSpend('smoke-auto-b'); a.done(); b.done(); }
+  });
+  // P0: Nuova chat resets both engines, archives the chat, keeps the results and the files.
+  await check('new chat', () => {
+    const q = createProject('Smoke nuova chat');
+    q.sessionId = 'sess-1';
+    q.llmHistory = [{ role: 'user', content: 'brief cliente A' }, { role: 'assistant', content: 'ok' }];
+    q.engine = 'vivid';
+    q.items = [{ kind: 'user', id: 'u1', text: 'brief cliente A', attachments: [], at: 1 },
+      { kind: 'tool', id: 't1', name: 'vivid_job_status', input: {}, status: 'done', media: [{ url: 'https://x/a.png', kind: 'image', assetId: 'a1' }] }];
+    saveProject(q);
+    newSession(q);
+    const back = readProject(q.slug)!;
+    const archived = readdirSync(join(projectDir(q.slug), '.vivid-desk-chats'));
+    const archive = JSON.parse(readFileSync(join(projectDir(q.slug), '.vivid-desk-chats', archived[0]), 'utf8')) as { items: unknown[] };
+    const ok = back.items.length === 0 && !back.llmHistory && !back.sessionId && back.pastMedia?.length === 1 && back.chats === 1
+      && archived.length === 1 && archive.items.length === 2 && existsSync(join(projectDir(q.slug), '05-lavorazione'));
+    if (!ok) throw new Error(JSON.stringify({ items: back.items.length, llm: back.llmHistory, session: back.sessionId, past: back.pastMedia, chats: back.chats, archived }));
+    return `archiviata ${archived[0]}`;
+  });
+  // P1: a damaged .vivid-desk.json: the list still loads, the last good copy is used, a folder with no
+  // good copy is not overwritten.
+  await check('damaged project file', () => {
+    const good = createProject('Smoke file rotto');
+    good.name = 'Smoke file rotto v2'; saveProject(good); // second save: the first version becomes the backup
+    const meta = join(projectDir(good.slug), '.vivid-desk.json');
+    writeFileSync(meta, readFileSync(meta, 'utf8').slice(0, 40));
+    const lost = createProject('Smoke senza copia');
+    const lostMeta = join(projectDir(lost.slug), '.vivid-desk.json');
+    writeFileSync(lostMeta, '{"slug": "smoke-senza');
+    const list = listProjects();
+    const fromCopy = list.find((x) => x.slug === good.slug);
+    if (!fromCopy || fromCopy.name !== 'Smoke file rotto') throw new Error(`copia non usata: ${JSON.stringify(fromCopy)}`);
+    if (list.some((x) => x.slug === lost.slug)) throw new Error('progetto illeggibile in elenco');
+    let refused = false;
+    try { openFolder(projectDir(lost.slug)); } catch { refused = true; }
+    if (!refused || readFileSync(lostMeta, 'utf8') !== '{"slug": "smoke-senza') throw new Error('file danneggiato sovrascritto');
+    if (readdirSync(projectDir(good.slug)).some((f) => f.endsWith('.tmp'))) throw new Error('file temporaneo rimasto');
+    return `${list.length} progetti in elenco, uno dalla copia, uno escluso e intatto`;
+  });
+  // P1: two local renders are two results; a second render of the same timeline is a new file.
+  await check('result identity', () => {
+    const shown = uniqueMedia([
+      { url: '', kind: 'video', path: '/p/07-montaggio/versione-1.mp4' },
+      { url: '', kind: 'video', path: '/p/07-montaggio/versione-2.mp4' },
+      { url: 'https://x/a.png', kind: 'image' }, { url: 'https://x/a.png', kind: 'image' },
+    ]);
+    const mont = join(dir, '07-montaggio'); mkdirSync(mont, { recursive: true });
+    const first = join(mont, 'versioni smoke.mp4'); writeFileSync(first, 'x');
+    const next = nextVersion(first);
+    if (shown.length !== 3 || shown[2].path !== '/p/07-montaggio/versione-1.mp4') throw new Error(JSON.stringify(shown));
+    if (next !== join(mont, 'versioni smoke-2.mp4')) throw new Error(next);
+    return `3 risultati da 4 voci, nuovo render → ${next.split(/[\\/]/).pop()}`;
+  });
   writeFileSync(join(dir, 'sposta-me.txt'), 'x');
   // Listing tools needs no account, but vivid-mcp refuses to start without a key (CI has none).
   process.env.VIVID_API_KEY ??= 'vk_smoke';
   await check('vivid-mcp', async () => { const names = await mcpToolNames(vividStdio()); if (names.length < 20) throw new Error(`solo ${names.length} tool`); return `${names.length} tool`; });
 
+  const other: Project = createProject('Smoke cliente B');
+  writeFileSync(join(projectDir(other.slug), '01-brief', 'brief B.md'), 'B');
   await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); localStorage.setItem('fileView', 'grid'); location.reload()`);
   await new Promise((r) => setTimeout(r, 2500));
   // A long chat must scroll inside .scroll, not grow the window's grid row past the viewport.
@@ -315,6 +403,42 @@ window.__timelines = window.__timelines || {}; window.__timelines['smoke'] = tl;
       return (ok ? 'ok ' : 'FAIL ') + out;
     })()`) as string;
     if (!r.startsWith('ok')) throw new Error(r);
+    return r;
+  });
+
+  // P0: the draft and its attachments belong to the project they were written in.
+  await check('draft per project', async () => {
+    const js = (code: string) => win.webContents.executeJavaScript(code) as Promise<string>;
+    const go = (name: string) => js(`(() => { const b = [...document.querySelectorAll('.pitem')].find((x) => x.textContent.includes(${JSON.stringify(name)})); if (!b) return 'missing'; b.click(); return 'ok'; })()`);
+    const state = () => js(`JSON.stringify({ text: document.querySelector('.composer textarea')?.value ?? null, files: [...document.querySelectorAll('.attach-list .chip')].map((c) => c.firstChild?.textContent) })`);
+    await js(`(() => {
+      const t = document.querySelector('.composer textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Bozza cliente A');
+      t.dispatchEvent(new Event('input', { bubbles: true }));
+      const dt = new DataTransfer(); dt.items.add(new File(['solo per A'], 'bozza.txt', { type: 'text/plain' }));
+      document.querySelector('.app').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return 'ok';
+    })()`);
+    await new Promise((r) => setTimeout(r, 800));
+    const inA = await state();
+    if ((await go('Smoke cliente B')) !== 'ok') throw new Error('progetto B non in elenco');
+    await new Promise((r) => setTimeout(r, 800));
+    const inB = await state();
+    if ((await go(p.name)) !== 'ok') throw new Error('progetto A non in elenco');
+    await new Promise((r) => setTimeout(r, 800));
+    const backInA = await state();
+    // Leave A as it was for the next checks.
+    await js(`(() => { const t = document.querySelector('.composer textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); document.querySelectorAll('.attach-list .chip button').forEach((b) => b.click()); return 'ok'; })()`);
+    const a = JSON.parse(inA), b = JSON.parse(inB), back = JSON.parse(backInA);
+    const ok = a.text === 'Bozza cliente A' && a.files.includes('bozza.txt') && b.text === '' && b.files.length === 0 && back.text === 'Bozza cliente A' && back.files.includes('bozza.txt');
+    if (!ok) throw new Error(`A ${inA} | B ${inB} | di nuovo A ${backInA}`);
+    return `A ${inA} · B ${inB}`;
+  });
+  // P0: Nuova chat returns the project with its folder (0.6.4: the File panel went blank).
+  await check('new chat ipc', async () => {
+    const r = await win.webContents.executeJavaScript(`window.desk.projects.newSession(${JSON.stringify(other.slug)}).then((x) => JSON.stringify({ folder: x.folder, items: x.items.length }))`) as string;
+    const v = JSON.parse(r) as { folder?: string; items: number };
+    if (v.folder !== projectDir(other.slug) || v.items !== 0) throw new Error(r);
     return r;
   });
   await win.webContents.executeJavaScript(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'File')?.click()`).catch(() => {});

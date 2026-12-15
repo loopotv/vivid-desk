@@ -97,7 +97,7 @@ Rules:
 /* ---------- results → 05-lavorazione ---------- */
 
 /** Tools whose links are new results (not gallery listings or previews). */
-const PRODUCES = /^vivid_(generate_|job_status$|music_status$|render_status$|retouch$|upscale_|create_product_sheet$|product_sheet$|create_testimonial$|finalize_video_draft$|expand)/;
+const PRODUCES = /^vivid_(generate_|job_status$|wait_jobs$|music_status$|render_status$|retouch$|upscale_|create_product_sheet$|product_sheet$|create_testimonial$|finalize_video_draft$|expand)/;
 export const producesResults = (tool: string) => PRODUCES.test(tool);
 
 const EXT: Record<string, string> = {
@@ -208,7 +208,7 @@ export function isUntouchedLayout(dir: string, name: string): boolean {
     const rel = stack.pop()!;
     for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
       const r = join(rel, e.name);
-      if (e.name === '.DS_Store' || e.name === '.vivid-desk.json') continue;
+      if (e.name === '.DS_Store' || e.name === '.vivid-desk.json' || e.name === '.vivid-desk.bak.json' || /^\.vivid-desk\.\d+\.tmp$/.test(e.name)) continue;
       if (e.isDirectory()) { stack.push(r); continue; }
       const want = expected.get(r);
       if (!want || !want.equals(readFileSync(join(dir, r)))) return false;

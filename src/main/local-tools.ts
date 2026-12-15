@@ -12,7 +12,7 @@ import { nativeImage } from 'electron';
 export interface LocalToolDef { name: string; description: string; parameters: Record<string, unknown> }
 export interface LocalResult { text: string; isError?: boolean; /** data: URL of an image the model should see. */ image?: string }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'out', '.cache', '.DS_Store', '.vivid-desk.json']);
+const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'out', '.cache', '.DS_Store', '.vivid-desk.json', '.vivid-desk.bak.json', '.vivid-desk-chats']);
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const MAX_OUT = 30_000;
 
@@ -199,9 +199,11 @@ function moveFile(dir: string, args: Record<string, unknown>): LocalResult {
 
 /** The app's own state (chat, history, credits): the model has it already, reading it only burns context. */
 const APP_STATE = '.vivid-desk.json';
+/** The state file, its backup copy, the archived chats. */
+const isAppState = (p: string) => p.split(/[\\/]/).some((seg) => /^\.vivid-desk([.-]|$)/.test(seg));
 
 export async function runLocalTool(name: string, dir: string, args: Record<string, unknown>, signal: AbortSignal): Promise<LocalResult> {
-  if ([args.path, args.from, args.to].some((p) => typeof p === 'string' && basename(p) === APP_STATE)) return { text: `${APP_STATE} è lo stato interno dell'app (la chat che hai già): non serve leggerlo né modificarlo.`, isError: true };
+  if ([args.path, args.from, args.to].some((p) => typeof p === 'string' && isAppState(p))) return { text: `${APP_STATE} è lo stato interno dell'app (la chat che hai già): non serve leggerlo né modificarlo.`, isError: true };
   try {
     switch (name) {
       case 'read_file': return readFile(dir, args);

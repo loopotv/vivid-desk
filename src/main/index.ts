@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { answerPermission, approvePendingSpend, isBusy, pendingPermissions, send, stop, type AgentEvent } from './agent';
-import { createProject, listProjects, openFolder, projectDir, readProject, saveProject, saveProjectKeepDate, unlinkFolder, type Project } from './projects';
+import { createProject, jobTotal, listProjects, newSession, openFolder, projectDir, readProject, saveProject, saveProjectKeepDate, unlinkFolder, type Project } from './projects';
 import { getSettings, getVividKey, listModels, setSettings, type SettingsPatch } from './settings';
 import { isInside, listDir } from './local-tools';
 import { sniffImage } from './media';
@@ -62,9 +62,10 @@ function createWindow() {
 }
 
 ipcMain.handle('settings:get', async () => ({ ...getSettings(), models: await listModels() }));
-ipcMain.handle('settings:set', async (_e, patch: SettingsPatch) => {
+/** slug: the project whose chat switched Automatica on; only its waiting spend goes ahead. */
+ipcMain.handle('settings:set', async (_e, patch: SettingsPatch, slug?: string) => {
   const s = setSettings(patch);
-  if (patch.confirmSpend === false) approvePendingSpend();
+  if (patch.confirmSpend === false && slug) approvePendingSpend(slug);
   return { ...s, models: await listModels() };
 });
 ipcMain.handle('account:get', async () => {
@@ -82,19 +83,25 @@ ipcMain.handle('account:get', async () => {
 
 ipcMain.handle('projects:list', () => listProjects().map((p) => ({ ...p, busy: isBusy(p.slug), waiting: pendingPermissions(p.slug).length > 0 })));
 ipcMain.handle('projects:create', (_e, name: string) => { const p = createProject(name); open.set(p.slug, p); return { ...p, folder: projectDir(p.slug) }; });
-ipcMain.handle('projects:get', (_e, slug: string) => ({ ...getProject(slug), busy: isBusy(slug), perms: pendingPermissions(slug), folder: projectDir(slug) }));
+/** What the window gets for an open project: the same shape from get and from newSession. */
+const projectView = (slug: string) => { const p = getProject(slug); return { ...p, jobTotal: jobTotal(p), busy: isBusy(slug), perms: pendingPermissions(slug), folder: projectDir(slug) }; };
+ipcMain.handle('projects:get', (_e, slug: string) => projectView(slug));
 ipcMain.handle('projects:rename', (_e, slug: string, name: string) => { const p = getProject(slug); p.name = name; saveProject(p); return p; });
 ipcMain.handle('projects:newSession', (_e, slug: string) => {
-  const p = getProject(slug);
   if (isBusy(slug)) throw new Error('Aspetta che finisca il turno');
-  p.sessionId = undefined; p.items = []; saveProject(p);
-  return p;
+  newSession(getProject(slug));
+  // With folder: 0.6.4 returned the bare project and the File panel went blank.
+  return projectView(slug);
 });
 ipcMain.handle('projects:reveal', (_e, slug: string) => shell.openPath(projectDir(slug)));
 ipcMain.handle('projects:openFolder', async () => {
   const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Apri' });
   if (r.canceled || !r.filePaths[0]) return null;
-  const p = openFolder(r.filePaths[0]);
+  let p: Project;
+  try { p = openFolder(r.filePaths[0]); } catch (err) {
+    await dialog.showMessageBox(win!, { type: 'error', message: 'Non riesco ad aprire questo progetto', detail: err instanceof Error ? err.message : String(err) });
+    return null;
+  }
   open.set(p.slug, p);
   return p;
 });
@@ -258,7 +265,8 @@ ipcMain.handle('files:copy', async (_e, src: Src) => {
 async function discardIfEmpty(slug: string): Promise<boolean> {
   if (isBusy(slug)) return false;
   const p = open.get(slug) ?? readProject(slug);
-  if (!p || p.items.length > 0) return false;
+  // A project after "Nuova chat" has no items but has a past: it is not empty.
+  if (!p || p.items.length > 0 || p.chats || p.pastMedia?.length) return false;
   if (p.dir) return false;
   const dir = projectDir(slug);
   if (!existsSync(dir) || !isUntouchedLayout(dir, p.name)) return false;
@@ -326,6 +334,8 @@ async function selfTest(prompt: string) {
 }
 
 app.setName('VIVID Desk');
+// Tests and audits: a separate profile (settings, keys, linked folders), never the user's own.
+if (process.env.VDESK_USER_DATA) app.setPath('userData', process.env.VDESK_USER_DATA);
 // Local files of the project (file panel previews): vdesk-file:///abs/path
 // vdesk-thumb://local/abs/path?s=360: QuickLook thumbnails (images and videos alike), cached by mtime.
 protocol.registerSchemesAsPrivileged([

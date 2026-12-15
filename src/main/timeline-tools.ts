@@ -12,6 +12,13 @@ import { analyzeAudio, probeMedia, renderTimeline } from './render-timeline';
 import { compositionSize, renderGraphic } from './graphics';
 import type { LocalResult, LocalToolDef } from './local-tools';
 
+/** path, or path-2, path-3… : the first that does not exist yet. */
+export function nextVersion(path: string): string {
+  if (!existsSync(path)) return path;
+  const stem = path.replace(/\.mp4$/i, '');
+  for (let i = 2; ; i++) { const q = `${stem}-${i}.mp4`; if (!existsSync(q)) return q; }
+}
+
 const MEDIA = { type: 'array', description: 'Local files to add to the project library: video, images, music/voice (mp3, wav, m4a). Paths relative to the project folder or absolute. ADD_CLIP refers to them by id (default: the file name).', items: { type: 'object', properties: { path: { type: 'string' }, id: { type: 'string' } }, required: ['path'] } };
 const COMMANDS = { type: 'array', description: 'Editing commands, exactly the format of vivid_edit_timeline: [{ "type": "ADD_CLIP", "payload": { "assetId": "…" } }, …]. Ids of clips, texts and objects come back in the result.', items: { type: 'object', properties: { type: { type: 'string' }, payload: { type: 'object' } }, required: ['type', 'payload'] } };
 
@@ -41,7 +48,7 @@ export const TIMELINE_TOOLS: LocalToolDef[] = [
   },
   {
     name: 'timeline_render',
-    description: 'Render an offline timeline project to MP4 on this computer (H.264 + AAC, short side 1080 px), with the same renderer as the vividai.tv editor. Writes 07-montaggio/<name>.mp4 unless output is given. Free, works offline; takes about the length of the video or less.',
+    description: 'Render an offline timeline project to MP4 on this computer (H.264 + AAC, short side 1080 px), with the same renderer as the vividai.tv editor. Writes 07-montaggio/<name>.mp4 unless output is given; when that file exists the new render is <name>-2.mp4, -3… (earlier versions stay). Free, works offline; takes about the length of the video or less.',
     parameters: { type: 'object', properties: { project: { type: 'string' }, output: { type: 'string' } }, required: ['project'] },
   },
   {
@@ -170,7 +177,8 @@ export async function runTimelineTool(name: string, dir: string, args: Record<st
     if (name === 'timeline_render') {
       const file = abs(dir, String(args.project ?? ''));
       if (!existsSync(file)) return { text: `Progetto non trovato: ${String(args.project)}`, isError: true };
-      const out = args.output ? abs(dir, String(args.output)) : file.replace(/(\.vivid)?\.json$/i, '') + '.mp4';
+      // A new render is a new version: 0.6.4 wrote over the previous MP4, and the chat's earlier preview played the new one.
+      const out = args.output ? abs(dir, String(args.output)) : nextVersion(file.replace(/(\.vivid)?\.json$/i, '') + '.mp4');
       const r = await renderTimeline(file, out, { signal, onProgress });
       return { text: `Video pronto: ${r.path}\n${(r.durationMs / 1000).toFixed(1)} s, ${Math.round(r.size / 1024)} KB, renderizzato in ${(r.ms / 1000).toFixed(1)} s su questo computer.` };
     }

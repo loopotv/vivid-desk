@@ -5,7 +5,7 @@ import { Thinking } from './Thinking';
 import { Compare } from './tools/Compare';
 import { Annotate } from './tools/Annotate';
 import { TextStudio } from './tools/TextStudio';
-import { showsResults } from '../shared/results';
+import { mediaKey, showsResults, uniqueMedia } from '../shared/results';
 
 const REVEAL = desk.platform === 'win32' ? 'Esplora risorse' : desk.platform === 'darwin' ? 'Finder' : 'Cartella';
 
@@ -195,11 +195,30 @@ function ToolRow({ item, onOpen }: { item: Extract<ChatItem, { kind: 'tool' }>; 
         </div>
       )}
       {!!item.media?.length && showsResults(item.name) && (
-        <div className="tool-media">{item.media.map((m) => <MediaThumb key={m.url} m={m} onOpen={onOpen} />)}</div>
+        <div className="tool-media">{item.media.map((m) => <MediaThumb key={mediaKey(m)} m={m} onOpen={onOpen} />)}</div>
       )}
     </div>
   );
 }
+/**
+ * "Speso in questo progetto": the model's steps AND the generations (0.6.4 showed the model only,
+ * so a turn that took 15 credits from the balance read 3 here). Generations are counted from the
+ * job status, once per job; one never checked (still running, or not polled) is not in yet.
+ */
+function ProjectCost({ project }: { project: Project }) {
+  const it = (n: number) => n.toLocaleString('it-IT', { maximumFractionDigits: 2 });
+  const model = project.credits ?? 0; const jobs = project.jobTotal ?? 0;
+  const total = Math.round((model + jobs) * 100) / 100;
+  const title = [
+    'Speso in questo progetto',
+    project.costUsd ? `modelli Claude: $${project.costUsd.toFixed(2)} (account Anthropic)` : '',
+    model ? `modello VIVID: ${it(model)} crediti` : '',
+    jobs ? `generazioni: ${it(jobs)} crediti` : '',
+    'Le generazioni contano quando il job risulta finito.',
+  ].filter(Boolean).join('\n');
+  return <span className="faint mono small" title={title}>${project.costUsd.toFixed(2)}{total ? ` · ${it(total)} cr` : ''}</span>;
+}
+
 function prettyJson(s: string) { try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; } }
 
 function Item({ item, onOpen }: { item: ChatItem; onOpen: (m: Media) => void }) {
@@ -485,8 +504,19 @@ export function App() {
   const [project, setProject] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
   const [perms, setPerms] = useState<Permission[]>([]);
-  const [draft, setDraft] = useState('');
-  const [attachments, setAttachments] = useState<string[]>([]);
+  /**
+   * The composer belongs to the project on screen: text and attachments are kept per project
+   * ('' = the blank "Nuovo progetto" screen). In 0.6.4 one shared draft followed the user from
+   * client A to client B, files included.
+   */
+  const [drafts, setDrafts] = useState<Record<string, { text: string; files: string[] }>>({});
+  const draftKey = project?.slug ?? '';
+  const draft = drafts[draftKey]?.text ?? '';
+  const attachments = drafts[draftKey]?.files ?? [];
+  const editDraft = (key: string, fn: (d: { text: string; files: string[] }) => { text: string; files: string[] }) =>
+    setDrafts((all) => ({ ...all, [key]: fn(all[key] ?? { text: '', files: [] }) }));
+  const setDraft = (v: string | ((t: string) => string), key = draftKey) => editDraft(key, (d) => ({ ...d, text: typeof v === 'function' ? v(d.text) : v }));
+  const setAttachments = (v: string[] | ((f: string[]) => string[]), key = draftKey) => editDraft(key, (d) => ({ ...d, files: typeof v === 'function' ? v(d.files) : v }));
   const [dragging, setDragging] = useState(false);
   const [lightbox, setLightbox] = useState<{ items: Media[]; index: number } | null>(null);
   const [tool, setTool] = useState<{ kind: ToolKind; m: Media } | null>(null);
@@ -576,7 +606,7 @@ export function App() {
     } else if (e.type === 'permission') {
       setPerms((ps) => [...ps, { requestId: e.requestId, tool: e.tool, input: e.input, reason: e.reason }]);
     } else if (e.type === 'cost') {
-      setProject((p) => p && ({ ...p, costUsd: e.costUsd, credits: e.credits }));
+      setProject((p) => p && ({ ...p, costUsd: e.costUsd, credits: e.credits, jobTotal: e.jobCredits }));
     }
   }), [refreshAccount, refreshProjects, openProject]);
 
@@ -611,13 +641,14 @@ export function App() {
   const media = useMemo(() => {
     const all: Media[] = [];
     // Older chats may still hold catalogue lookups saved as results: leave them out.
+    // Results of earlier chats (closed with Nuova chat) stay in the panel.
+    all.push(...(project?.pastMedia ?? []));
     for (const it of project?.items ?? []) if (it.kind === 'tool' && it.media && showsResults(it.name)) all.push(...it.media);
-    const seen = new Set<string>();
-    return all.reverse().filter((m) => (seen.has(m.url) ? false : (seen.add(m.url), true)));
-  }, [project?.items]);
+    return uniqueMedia(all);
+  }, [project?.items, project?.pastMedia]);
 
   const openMedia = (m: Media) => {
-    const i = media.findIndex((x) => x.url === m.url);
+    const i = media.findIndex((x) => mediaKey(x) === mediaKey(m));
     setLightbox(i >= 0 ? { items: media, index: i } : { items: [m], index: 0 });
   };
   const openList = (items: Media[], index: number) => setLightbox({ items, index });
@@ -636,9 +667,12 @@ export function App() {
 
   if (settings) MODEL_NAMES = Object.fromEntries(settings.models.map((m) => [m.id, m.label]));
   const setModel = async (id: string) => setSettings(await desk.settings.set({ model: id }));
-  /** Automatic = spending calls go ahead without asking; the ones already waiting go ahead too (main approves them). */
+  /**
+   * Automatic = spending calls go ahead without asking. The ones already waiting in THIS project
+   * go ahead too (main approves them); waiting ones in other projects still need their own yes.
+   */
   const setAuto = async (on: boolean) => {
-    setSettings(await desk.settings.set({ confirmSpend: !on }));
+    setSettings(await desk.settings.set({ confirmSpend: !on }, project?.slug));
     if (on) setPerms((ps) => ps.filter((p) => p.reason !== 'Spende crediti'));
     refreshProjects();
   };
@@ -676,8 +710,11 @@ export function App() {
       void desk.projects.rename(p.slug, name).then(refreshProjects);
       setProject({ ...p, name });
     }
-    setDraft(''); setAttachments([]); stick.current = true;
-    await desk.agent.send(p.slug, t, attachments);
+    // The draft that was sent is the one on screen: the blank screen's ('') when it made the project.
+    const sent = attachments;
+    setDrafts((all) => { const { [draftKey]: _gone, [p!.slug]: _new, ...rest } = all; return rest; });
+    stick.current = true;
+    await desk.agent.send(p.slug, t, sent);
   };
 
   const answer = (requestId: string, ok: boolean) => {
@@ -700,10 +737,12 @@ export function App() {
     setLightbox(null);
   };
 
-  const attach = (paths: string[]) => { if (paths.length) setAttachments((a) => [...new Set([...a, ...paths])]); };
+  const attach = (paths: string[], key = draftKey) => { if (paths.length) setAttachments((a) => [...new Set([...a, ...paths])], key); };
 
   /** Files with a path on disk are attached as they are; bytes with no file behind them are saved first. */
   const attachFiles = async (files: File[]) => {
+    // Saving pasted bytes takes a moment: the files go to the draft they were dropped on, even if the user moved on.
+    const key = draftKey;
     const out: string[] = [];
     for (const [i, f] of files.entries()) {
       const path = desk.files.pathOf(f);
@@ -714,8 +753,8 @@ export function App() {
       const name = f.name && f.name !== `image${ext}` ? f.name : `incollata-${stamp}${files.length > 1 ? `-${i + 1}` : ''}${ext}`;
       try { out.push(await desk.files.attachBytes(project?.slug ?? null, name, new Uint8Array(await f.arrayBuffer()))); } catch (err) { console.warn('attach', err); }
     }
-    attach(out);
-    if (out.length) requestAnimationFrame(() => composerRef.current?.focus());
+    attach(out, key);
+    if (out.length && key === (slugRef.current ?? '')) requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   const onDrop = (e: React.DragEvent) => {
@@ -778,7 +817,7 @@ export function App() {
           <span className="spacer" />
           {project && <>
             {settings && <ModelSelect className="model-pick" models={settings.models} value={settings.model} onChange={(id) => void setModel(id)} />}
-            <span className="faint mono small" title="Speso in questo progetto">${project.costUsd.toFixed(2)}{project.credits ? ` · ${project.credits.toLocaleString('it-IT', { maximumFractionDigits: 2 })} cr` : ''}</span>
+            <ProjectCost project={project} />
             <button className="ghost" onClick={() => desk.projects.reveal(project.slug)}>{REVEAL}</button>
             <button className="ghost" disabled={busy} onClick={async () => setProject(await desk.projects.newSession(project.slug))}>Nuova chat</button>
           </>}
@@ -810,7 +849,7 @@ export function App() {
                   <details><summary>Dettagli</summary><pre>{typeof (p.input as { command?: unknown })?.command === 'string' ? (p.input as { command: string }).command : JSON.stringify(p.input, null, 2)}</pre></details>
                   <div className="perm-actions">
                     <button className="ghost" onClick={() => answer(p.requestId, false)}>No</button>
-                    {p.reason === 'Spende crediti' && <button className="ghost" onClick={() => void setAuto(true)} title="Procede con questa e con le prossime chiamate che spendono crediti">Procedi sempre</button>}
+                    {p.reason === 'Spende crediti' && <button className="ghost" onClick={() => void setAuto(true)} title="Procede con questa e con le prossime chiamate che spendono crediti, in tutti i progetti, finché non spegni Automatica. Le conferme già in attesa negli altri progetti restano da dare lì.">Procedi sempre</button>}
                     <button className="primary go" onClick={() => answer(p.requestId, true)}>Procedi</button>
                   </div>
                 </div>
@@ -821,7 +860,7 @@ export function App() {
             <div className="attach-list">{attachments.map((a) => <span key={a} className="chip" title={a}>{base(a)}<button onClick={() => setAttachments((x) => x.filter((y) => y !== a))}>×</button></span>)}</div>
           )}
           <div className="composer-row">
-            <button className="ghost icon" title="Allega file (puoi anche trascinarli qui o incollarli con ⌘V)" onClick={async () => { attach((await desk.files.pick()) as string[]); }}>+</button>
+            <button className="ghost icon" title="Allega file (puoi anche trascinarli qui o incollarli con ⌘V)" onClick={async () => { const key = draftKey; attach((await desk.files.pick()) as string[], key); }}>+</button>
             <textarea ref={composerRef} value={draft} placeholder={project ? 'Scrivi a VIVID…' : 'Scrivi a VIVID: la prima frase dà il nome al progetto'} rows={1}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />
@@ -832,7 +871,7 @@ export function App() {
           {settings && (
             <div className="composer-meta">
                 <button className={`auto ${settings.confirmSpend ? '' : 'on'}`} onClick={() => void setAuto(settings.confirmSpend)}
-                  title={settings.confirmSpend ? 'Ora chiede conferma prima di ogni chiamata che spende crediti. Clic: procede da solo fino alla fine.' : 'Procede da solo con le chiamate che spendono crediti. Clic: torna a chiedere conferma.'}>
+                  title={settings.confirmSpend ? 'Ora chiede conferma prima di ogni chiamata che spende crediti. Clic: da qui in poi procede da solo, in tutti i progetti (le conferme già in attesa negli altri progetti restano da dare lì).' : 'Procede da solo con le chiamate che spendono crediti. Clic: torna a chiedere conferma.'}>
                   <span className="auto-knob" />Automatica
                 </button>
             </div>
@@ -848,7 +887,7 @@ export function App() {
           <button className="widen" onClick={toggleWide} title={wide ? 'Stringi il pannello' : 'Allarga il pannello'}>{wide ? '›' : '‹'}</button>
         </div>
         {tab === 'media' && (media.length === 0 ? <p className="faint small">Qui compaiono immagini, video e audio che VIVID restituisce in questo progetto.</p> : (
-          <div className="grid">{media.map((m) => <MediaThumb key={m.url} m={m} onOpen={openMedia} />)}</div>
+          <div className="grid">{media.map((m) => <MediaThumb key={mediaKey(m)} m={m} onOpen={openMedia} />)}</div>
         ))}
         {tab === 'files' && (project
           ? <FilePanel project={project} tick={fileTick} onOpen={openList} onAttach={(p) => setAttachments((a) => [...new Set([...a, p])])} />

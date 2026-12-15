@@ -2,10 +2,53 @@ import type { Media } from './projects';
 
 const URL_KEYS = ['downloadUrl', 'previewUrl', 'url', 'thumbUrl', 'outputUrl'];
 
-/** Pulls every asset link out of a vivid-mcp tool result (JSON text). */
+/**
+ * The JSON values in a tool result. Most results are one JSON document; vivid_wait_jobs
+ * answers with a line of text and then, per job, "<id>:" followed by that job's JSON
+ * (0.6.4 parsed only whole documents, so its videos never reached Risultati or the disk).
+ */
+export function jsonBlocks(text: string): unknown[] {
+  try { return [JSON.parse(text)]; } catch { /* mixed text: scan for the blocks */ }
+  const out: unknown[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '{' && text[i] !== '[') continue;
+    // Find the matching close, skipping brackets inside strings.
+    let depth = 0; let inStr = false; let end = -1;
+    for (let j = i; j < text.length; j++) {
+      const ch = text[j];
+      if (inStr) { if (ch === '\\') j++; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true;
+      else if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') { depth--; if (depth === 0) { end = j; break; } }
+    }
+    if (end < 0) continue;
+    try { out.push(JSON.parse(text.slice(i, end + 1))); } catch { /* balanced but not JSON (prose in braces): skip it */ }
+    i = end;
+  }
+  return out;
+}
+
+/**
+ * Credits each job cost, from vivid_job_status answers ({ jobId, creditsUsed }), also
+ * inside vivid_wait_jobs. Keyed by job, so polling the same job again counts it once.
+ */
+export function jobCredits(text: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 6 || v === null || typeof v !== 'object') return;
+    if (Array.isArray(v)) { v.forEach((x) => walk(x, depth + 1)); return; }
+    const o = v as Record<string, unknown>;
+    if (typeof o.jobId === 'string' && typeof o.creditsUsed === 'number' && Number.isFinite(o.creditsUsed)) out[o.jobId] = o.creditsUsed;
+    for (const x of Object.values(o)) walk(x, depth + 1);
+  };
+  jsonBlocks(text).forEach((b) => walk(b, 0));
+  return out;
+}
+
+/** Pulls every asset link out of a vivid-mcp tool result (JSON text, or text with JSON blocks). */
 export function extractMedia(tool: string, text: string): Omit<Media, 'kind'>[] {
-  let data: unknown;
-  try { data = JSON.parse(text); } catch { return []; }
+  const blocks = jsonBlocks(text);
+  if (!blocks.length) return [];
   const out: Omit<Media, 'kind'>[] = [];
   const seen = new Set<string>();
   const walk = (v: unknown, depth: number) => {
@@ -22,7 +65,7 @@ export function extractMedia(tool: string, text: string): Omit<Media, 'kind'>[] 
     }
     for (const [k, x] of Object.entries(o)) if (!URL_KEYS.includes(k)) walk(x, depth + 1);
   };
-  walk(data, 0);
+  for (const b of blocks) walk(b, 0);
   return out;
 }
 

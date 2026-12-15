@@ -3,7 +3,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron';
 const api = {
   settings: {
     get: () => ipcRenderer.invoke('settings:get'),
-    set: (patch: Record<string, unknown>) => ipcRenderer.invoke('settings:set', patch),
+    set: (patch: Record<string, unknown>, slug?: string) => ipcRenderer.invoke('settings:set', patch, slug),
   },
   account: () => ipcRenderer.invoke('account:get'),
   projects: {

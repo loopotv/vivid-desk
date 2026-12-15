@@ -8,10 +8,10 @@ import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { query, type CanUseTool, type McpServerConfig, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ChatItem, Project } from './projects';
-import { projectDir, saveProject } from './projects';
+import { jobTotal, projectDir, saveProject } from './projects';
 import { engineOf, getAnthropicKey, getSettings, getVividKey, VIVID_PREFIX } from './settings';
 import { projectContext, systemPrompt } from './prompt';
-import { extractMedia, resolveKind } from './media';
+import { extractMedia, jobCredits, resolveKind } from './media';
 import { showsResults } from '../shared/results';
 import { isInside, resolveIn } from './local-tools';
 import { closeTurn, runVividTurn, transcript, type ChatMessage, type ChatPart, type StdioConfig } from './vivid-engine';
@@ -23,7 +23,8 @@ export type AgentEvent =
   | { type: 'delta'; slug: string; id: string; text: string }
   | { type: 'busy'; slug: string; busy: boolean }
   | { type: 'permission'; slug: string; requestId: string; tool: string; input: unknown; reason: string }
-  | { type: 'cost'; slug: string; costUsd: number; credits: number };
+  /** credits: model steps (VIVID engine); jobCredits: generations billed to the account, per job. */
+  | { type: 'cost'; slug: string; costUsd: number; credits: number; jobCredits: number };
 
 const SPEND = 'Spende crediti';
 
@@ -138,12 +139,31 @@ export function answerPermission(slug: string, requestId: string, ok: boolean) {
   const p = r?.pending.get(requestId);
   if (p) { r!.pending.delete(requestId); p.resolve(ok); }
 }
-/** Automatic mode switched on mid-turn: the spending calls already waiting go ahead too. */
-export function approvePendingSpend(): void {
-  for (const r of running.values()) {
-    for (const p of [...r.pending.values()]) if (p.reason === SPEND) { r.pending.delete(p.requestId); p.resolve(true); }
-  }
+/**
+ * Automatic mode switched on mid-turn: the spending calls already waiting in THIS project go ahead.
+ * Requests waiting in other projects stay where they are (0.6.4 approved them all with one click):
+ * the user said yes to the chat in front of them, not to work they cannot see.
+ */
+export function approvePendingSpend(slug: string): number {
+  const r = running.get(slug);
+  if (!r) return 0;
+  let n = 0;
+  for (const p of [...r.pending.values()]) if (p.reason === SPEND) { r.pending.delete(p.requestId); p.resolve(true); n++; }
+  return n;
 }
+/**
+ * Smoke test only (no model, no credits): a project waiting for one approval, as a running turn
+ * would be. done() takes the project out of the running set again.
+ */
+export function holdApprovalForTest(slug: string, reason: string): { answer: Promise<boolean>; done: () => void } {
+  let r = running.get(slug);
+  if (!r) { r = { abort: new AbortController(), pending: new Map() }; running.set(slug, r); }
+  const requestId = randomUUID();
+  const run = r;
+  const answer = new Promise<boolean>((resolve) => run.pending.set(requestId, { requestId, tool: 'vivid_generate_video', input: {}, reason, resolve }));
+  return { answer, done: () => { if (running.get(slug) === run) running.delete(slug); } };
+}
+export const SPEND_REASON = SPEND;
 /** Approvals still waiting: the window shows them again when the project is reopened or the page reloads. */
 export function pendingPermissions(slug: string): PendingPermission[] {
   return [...(running.get(slug)?.pending.values() ?? [])].map(({ requestId, tool, input, reason }) => ({ requestId, tool, input, reason }));
@@ -301,7 +321,7 @@ export async function send(project: Project, text: string, attachments: string[]
           if (!item) continue;
           const out = toolResultText(b.content);
           const denied = !!b.is_error && /non ha approvato/.test(out);
-          finishTool(project, push, item, denied ? 'denied' : b.is_error ? 'error' : 'done', out);
+          finishTool(project, push, emit, item, denied ? 'denied' : b.is_error ? 'error' : 'done', out);
         }
         continue;
       }
@@ -314,7 +334,7 @@ export async function send(project: Project, text: string, attachments: string[]
         if (process.env.VDESK_TEST_PROMPT) console.log('usage', JSON.stringify({ usage: m.usage, modelUsage: (m as { modelUsage?: unknown }).modelUsage }));
         project.costUsd += m.total_cost_usd ?? 0;
         push({ kind: 'turn', id: randomUUID(), costUsd: m.total_cost_usd ?? 0, durationMs: m.duration_ms ?? 0, model: settings.model });
-        emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits ?? 0 });
+        emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits ?? 0, jobCredits: jobTotal(project) });
       }
     }
   } catch (err) {
@@ -334,9 +354,19 @@ export async function send(project: Project, text: string, attachments: string[]
 type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
 
 /** Final state of a tool row, plus the media previews its result links to. */
-function finishTool(project: Project, push: (i: ChatItem) => void, item: ToolItem, status: ToolItem['status'], out: string) {
+function finishTool(project: Project, push: (i: ChatItem) => void, emit: (e: AgentEvent) => void, item: ToolItem, status: ToolItem['status'], out: string) {
   const next: ToolItem = { ...item, status, output: out.slice(0, 20_000) };
   push(next);
+  const name = bare(item.name);
+  // What each generation cost, from the job status (one entry per job however often it is polled).
+  if (status === 'done' && (name === 'vivid_job_status' || name === 'vivid_wait_jobs')) {
+    const found = jobCredits(out);
+    if (Object.keys(found).length) {
+      project.jobCredits = { ...project.jobCredits, ...found };
+      saveProject(project);
+      emit({ type: 'cost', slug: project.slug, costUsd: project.costUsd, credits: project.credits ?? 0, jobCredits: jobTotal(project) });
+    }
+  }
   // A finished offline render: the MP4 is already in 07-montaggio/, show it with the results.
   if (status === 'done' && bare(item.name) === 'timeline_render') {
     const path = /^Video pronto: (.+)$/m.exec(out)?.[1]?.trim();
@@ -344,17 +374,19 @@ function finishTool(project: Project, push: (i: ChatItem) => void, item: ToolIte
     return;
   }
   if (status !== 'done' || !item.name.startsWith('vivid_') || !showsResults(item.name)) return;
-  const found = extractMedia(item.name, out);
+  // vivid_wait_jobs carries the job_status answer of every job it waited for.
+  const as = name === 'vivid_wait_jobs' ? 'vivid_job_status' : item.name;
+  const found = extractMedia(as, out);
   if (!found.length) return;
   void Promise.all(found.map(resolveKind)).then(async (media) => {
     let shown = media.filter((x) => x.kind !== 'file' || !!x.path);
     push({ ...next, media: shown });
     saveProject(project);
     // New results also land in 05-lavorazione/, so the folder is the full record of the work.
-    if (!producesResults(bare(item.name))) return;
+    if (!producesResults(name)) return;
     const dir = projectDir(project.slug);
     shown = await Promise.all(shown.map(async (m) => {
-      try { const path = await saveResult(project, dir, { ...m, tool: m.tool ?? bare(item.name) }); return path ? { ...m, path } : m; } catch { return m; }
+      try { const path = await saveResult(project, dir, { ...m, tool: m.tool ?? name }); return path ? { ...m, path } : m; } catch { return m; }
     }));
     push({ ...next, media: shown });
     saveProject(project);
@@ -390,14 +422,14 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
       ask: c.ask,
       onText: (text) => c.push({ kind: 'text', id: randomUUID(), text }),
       onToolStart: (id, name, input) => { const it: ToolItem = { kind: 'tool', id, name, input, status: 'running' }; tools.set(id, it); c.push(it); },
-      onToolEnd: (id, _name, status, out) => { const it = tools.get(id); if (it) finishTool(project, c.push, it, status, out); },
+      onToolEnd: (id, _name, status, out) => { const it = tools.get(id); if (it) finishTool(project, c.push, c.emit, it, status, out); },
       onHistory: (h) => { partial = h; },
       budget: (tool) => (tool === undefined || spends(tool) ? c.budget.check() : Promise.resolve(true)),
       onCompact: () => c.push({ kind: 'text', id: randomUUID(), text: '_(Ho riassunto i turni più vecchi per tenere basso il costo: il lavoro e i file restano.)_' }),
       onStep: (cr, m) => {
         credits += cr; if (m !== advisor) usedModel = m;
         project.credits = (project.credits ?? 0) + cr;
-        c.emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits });
+        c.emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits, jobCredits: jobTotal(project) });
         saveProject(project);
       },
     });

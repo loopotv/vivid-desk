@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { basename } from 'node:path';
 import { getLinked, getSettings, setLinked } from './settings';
@@ -28,18 +28,48 @@ export interface Project {
   dir?: string;
   /** Results already downloaded into 05-lavorazione: assetId (or URL) → local path. */
   saved?: Record<string, string>;
+  /** Credits each generation job cost (jobId → credits), read from its status: counted once per job. */
+  jobCredits?: Record<string, number>;
+  /** Results of chats closed with "Nuova chat": the Risultati panel keeps them. */
+  pastMedia?: Media[];
+  /** Chats closed with "Nuova chat" (archived in .vivid-desk-chats/). */
+  chats?: number;
 }
+
+/** Credits of the generations billed in this project. */
+export const jobTotal = (p: Project) => Math.round(Object.values(p.jobCredits ?? {}).reduce((a, b) => a + b, 0) * 100) / 100;
 export interface ProjectSummary { slug: string; name: string; updatedAt: number; dir?: string }
 
 const root = () => getSettings().projectsDir;
 export const projectDir = (slug: string) => getLinked()[slug] ?? join(root(), slug);
 const metaFile = (slug: string) => join(projectDir(slug), '.vivid-desk.json');
+const META = '.vivid-desk.json';
+const BAK = '.vivid-desk.bak.json';
 
+/** A project file that parses and has the fields the app relies on. */
+function parseMeta(text: string): Project | null {
+  try {
+    const p = JSON.parse(text) as Project;
+    return p && typeof p === 'object' && typeof p.slug === 'string' && typeof p.name === 'string' && Array.isArray(p.items) ? p : null;
+  } catch { return null; }
+}
+/** The project in a folder: its file, or the last good copy when the file is damaged (a write cut short). */
+function readMetaIn(dir: string): Project | null {
+  for (const f of [META, BAK]) {
+    const file = join(dir, f);
+    if (!existsSync(file)) continue;
+    const p = parseMeta(readFileSync(file, 'utf8'));
+    if (p) { if (f === BAK) console.warn(`vivid-desk: ${join(dir, META)} non leggibile, uso la copia ${BAK}`); return p; }
+  }
+  return null;
+}
+
+/** One unreadable project no longer takes the whole list down (0.6.4: "Cannot read properties of null (reading 'name')"). */
 export function listProjects(): ProjectSummary[] {
-  const own = existsSync(root()) ? readdirSync(root()).filter((d) => existsSync(join(root(), d, '.vivid-desk.json'))) : [];
+  const own = existsSync(root()) ? readdirSync(root()).filter((d) => existsSync(join(root(), d, META))) : [];
   const linked = Object.keys(getLinked()).filter((slug) => existsSync(metaFile(slug)));
   return [...new Set([...own, ...linked])]
-    .map((d) => { const p = readProject(d)!; return { slug: d, name: p.name, updatedAt: p.updatedAt, ...(p.dir ? { dir: p.dir } : {}) }; })
+    .flatMap((d) => { const p = readProject(d); return p ? [{ slug: d, name: p.name, updatedAt: p.updatedAt, ...(p.dir ? { dir: p.dir } : {}) }] : []; })
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -47,8 +77,9 @@ export function listProjects(): ProjectSummary[] {
 export function openFolder(dir: string): Project {
   const existingSlug = Object.entries(getLinked()).find(([, d]) => d === dir)?.[0];
   if (existingSlug) { const p = readProject(existingSlug); if (p) return p; }
-  let prev: Project | null = null;
-  try { prev = JSON.parse(readFileSync(join(dir, '.vivid-desk.json'), 'utf8')) as Project; } catch { /* new */ }
+  // A damaged file is not "no project here": replacing it with a fresh one would lose the chat for good.
+  const prev = readMetaIn(dir);
+  if (!prev && existsSync(join(dir, META))) throw new Error(`${join(dir, META)} è danneggiato e non c'è una copia valida: non lo sovrascrivo. Spostalo o rinominalo per ripartire da zero.`);
   let slug = prev?.slug ?? slugify(basename(dir));
   const taken = (s: string) => existsSync(join(root(), s)) || (getLinked()[s] !== undefined && getLinked()[s] !== dir);
   for (let i = 2; taken(slug); i++) slug = `${slugify(basename(dir))}-${i}`;
@@ -64,19 +95,53 @@ export function openFolder(dir: string): Project {
 export function unlinkFolder(slug: string) { setLinked(slug, null); }
 
 export function readProject(slug: string): Project | null {
-  try { return JSON.parse(readFileSync(metaFile(slug), 'utf8')) as Project; } catch { return null; }
+  return readMetaIn(projectDir(slug));
+}
+
+/**
+ * Atomic: the JSON goes to a temporary file in the same folder, the readable previous
+ * version becomes .vivid-desk.bak.json, then the rename swaps it in. A write cut short
+ * leaves the old file (or its copy), never half a file.
+ */
+function writeMeta(p: Project) {
+  const dir = projectDir(p.slug);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, META);
+  const tmp = join(dir, `.vivid-desk.${process.pid}.tmp`);
+  writeFileSync(tmp, JSON.stringify(p, null, 2));
+  try { if (existsSync(file) && parseMeta(readFileSync(file, 'utf8'))) copyFileSync(file, join(dir, BAK)); } catch { /* the copy is a bonus */ }
+  try { renameSync(tmp, file); } catch {
+    // Windows: an antivirus or the indexer holding the file refuses the swap; write in place (as 0.6.4 did).
+    writeFileSync(file, readFileSync(tmp)); try { unlinkSync(tmp); } catch { /* left for the next save */ }
+  }
 }
 
 export function saveProject(p: Project) {
-  mkdirSync(projectDir(p.slug), { recursive: true });
   p.updatedAt = Date.now();
-  writeFileSync(metaFile(p.slug), JSON.stringify(p, null, 2));
+  writeMeta(p);
 }
 
 /** A rename that does not move the project to the top of the list. */
-export function saveProjectKeepDate(p: Project) {
-  mkdirSync(projectDir(p.slug), { recursive: true });
-  writeFileSync(metaFile(p.slug), JSON.stringify(p, null, 2));
+export function saveProjectKeepDate(p: Project) { writeMeta(p); }
+
+/**
+ * "Nuova chat": the visible chat AND both engines' context start over (0.6.4 kept llmHistory,
+ * so the VIVID models still saw the old brief). The old chat is archived in
+ * .vivid-desk-chats/<time>.json, its results stay in the Risultati panel, files stay on disk.
+ */
+export function newSession(p: Project): Project {
+  if (p.items.length) {
+    const dir = join(projectDir(p.slug), '.vivid-desk-chats');
+    mkdirSync(dir, { recursive: true });
+    const at = new Date().toISOString().replace(/[:.]/g, '-');
+    writeFileSync(join(dir, `${at}.json`), JSON.stringify({ endedAt: Date.now(), engine: p.engine, items: p.items, llmHistory: p.llmHistory }, null, 1));
+    const media = p.items.flatMap((it) => (it.kind === 'tool' && it.media ? it.media : []));
+    p.pastMedia = [...(p.pastMedia ?? []), ...media];
+    p.chats = (p.chats ?? 0) + 1;
+  }
+  p.sessionId = undefined; p.llmHistory = undefined; p.engine = undefined; p.items = [];
+  saveProject(p);
+  return p;
 }
 
 const slugify = (s: string) =>
