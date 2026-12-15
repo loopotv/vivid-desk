@@ -43,12 +43,15 @@ export async function smoke(win: BrowserWindow, shot: string) {
   if (process.env.VDESK_SMOKE_UPGRADE === '1') await check('existing projects', async () => {
     const root = getSettings().projectsDir;
     const onDisk = readdirSync(root).filter((d) => existsSync(join(root, d, '.vivid-desk.json')));
+    // The older smoke leaves one project damaged on purpose ("Smoke senza copia"): it stays out of the list, as it did there.
+    const readable = onDisk.filter((d) => readProject(d));
     const listed = listProjects();
-    if (onDisk.length < 2 || listed.length < onDisk.length) throw new Error(`su disco ${onDisk.length}, in elenco ${listed.length}`);
+    const missing = readable.filter((d) => !listed.some((x) => x.slug === d));
+    if (readable.length < 2 || missing.length) throw new Error(`su disco ${onDisk.length} (leggibili ${readable.length}), in elenco ${listed.length}, mancano: ${missing.join(', ')}`);
     const withChat = listed.map((x) => readProject(x.slug)).find((x) => x && x.items.length > 0) ?? readProject(listed[0].slug)!;
     const view = JSON.parse(await win.webContents.executeJavaScript(`window.desk.projects.get(${JSON.stringify(withChat.slug)}).then((x) => window.desk.files.list(x.slug).then((f) => JSON.stringify({ items: x.items.length, folder: x.folder, files: f.length })))`) as string) as { items: number; folder: string; files: number };
     if (view.items !== withChat.items.length || !view.folder || view.files < 1) throw new Error(JSON.stringify(view));
-    return `${listed.length} progetti della versione precedente aperti; "${withChat.name}": ${view.items} messaggi, ${view.files} voci nella cartella`;
+    return `${listed.length} progetti della versione precedente in elenco (${onDisk.length - readable.length} illeggibili apposta, esclusi); "${withChat.name}": ${view.items} messaggi, ${view.files} voci nella cartella`;
   });
   const p = createProject('Prova àccenti & spazi');
   const dir = projectDir(p.slug);
