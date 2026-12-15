@@ -61,14 +61,49 @@ function inline(text: string, key: string): ReactNode[] {
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
+/**
+ * Text for the user to paste somewhere (a caption, an email, a prompt): the model puts it in a
+ * ```testo block; it shows as a box with Copia, copied exactly, without the "> " of a quote.
+ */
+function CopyBlock({ text, mono }: { text: string; mono?: boolean }) {
+  const [done, setDone] = useState(false);
+  const copy = () => { void desk.copyText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }); };
+  return (
+    <div className={`copy-block${mono ? ' is-code' : ''}`} data-copy-block>
+      <button className="copy-btn" onClick={copy} title="Copia questo testo">{done ? 'Copiato ✓' : 'Copia'}</button>
+      <div className="copy-text">{text}</div>
+    </div>
+  );
+}
+const PROSE = /^(|testo|text|txt|plain|markdown|md)$/i;
+/** Fenced blocks first (an unclosed one, while the text streams, runs to the end), then paragraphs. */
+function splitFences(text: string): Array<{ fence: false; text: string } | { fence: true; text: string; mono: boolean }> {
+  const out: Array<{ fence: false; text: string } | { fence: true; text: string; mono: boolean }> = [];
+  const lines = text.split('\n');
+  let buf: string[] = []; let fence: { lang: string; lines: string[] } | null = null;
+  for (const l of lines) {
+    const m = /^\s*```\s*([\w-]*)\s*$/.exec(l);
+    if (fence) {
+      if (m && !m[1]) { out.push({ fence: true, text: fence.lines.join('\n'), mono: !PROSE.test(fence.lang) }); fence = null; } else fence.lines.push(l);
+    } else if (m) { if (buf.length) out.push({ fence: false, text: buf.join('\n') }); buf = []; fence = { lang: m[1], lines: [] }; }
+    else buf.push(l);
+  }
+  if (fence) out.push({ fence: true, text: fence.lines.join('\n'), mono: !PROSE.test(fence.lang) });
+  if (buf.length) out.push({ fence: false, text: buf.join('\n') });
+  return out;
+}
 function Markdown({ text }: { text: string }) {
-  const blocks = text.split(/\n{2,}/);
-  return <>{blocks.map((b, i) => {
-    const lines = b.split('\n');
-    if (lines.every((l) => /^\s*([-*]|\d+\.)\s/.test(l))) {
-      return <ul key={i}>{lines.map((l, j) => <li key={j}>{inline(l.replace(/^\s*([-*]|\d+\.)\s/, ''), `${i}-${j}`)}</li>)}</ul>;
-    }
-    return <p key={i}>{lines.map((l, j) => <span key={j}>{j > 0 && <br />}{inline(l, `${i}-${j}`)}</span>)}</p>;
+  return <>{splitFences(text).map((part, n) => {
+    if (part.fence) return <CopyBlock key={n} text={part.text.replace(/^\n+|\n+$/g, '')} mono={part.mono} />;
+    return part.text.split(/\n{2,}/).map((b) => b.replace(/^\s*\n|\n\s*$/g, '')).filter((b) => b.trim()).map((b, i) => {
+      const lines = b.split('\n');
+      // A quote (older chats, or a model that forgets): copyable, without the "> ".
+      if (lines.every((l) => /^\s*>/.test(l))) return <CopyBlock key={`${n}-${i}`} text={lines.map((l) => l.replace(/^\s*> ?/, '')).join('\n')} />;
+      if (lines.every((l) => /^\s*([-*]|\d+\.)\s/.test(l))) {
+        return <ul key={`${n}-${i}`}>{lines.map((l, j) => <li key={j}>{inline(l.replace(/^\s*([-*]|\d+\.)\s/, ''), `${n}-${i}-${j}`)}</li>)}</ul>;
+      }
+      return <p key={`${n}-${i}`}>{lines.map((l, j) => <span key={j}>{j > 0 && <br />}{inline(l, `${n}-${i}-${j}`)}</span>)}</p>;
+    });
   })}</>;
 }
 

@@ -69,6 +69,7 @@ const api = {
     graphicSave: (bytes: Uint8Array) => ipcRenderer.invoke('graphic:save', bytes) as Promise<void>,
   },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),
+  copyText: (text: string): Promise<boolean> => ipcRenderer.invoke('text:copy', text),
   /** Set after the window was reopened because its renderer died. */
   notice: () => ipcRenderer.invoke('desk:notice') as Promise<string | null>,
   platform: process.platform as string,

@@ -92,6 +92,12 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .msg-text ul { margin: 0 0 10px; padding-left: 20px; }
 .msg-text code { background: rgba(255, 255, 255, .06); padding: 1px 5px; border-radius: 4px; }
 .msg-text strong { font-weight: 600; }
+.copy-block { position: relative; margin: 0 0 10px; padding: 12px 14px; padding-right: 84px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 10px; background: rgba(255, 255, 255, .035); }
+.copy-block:last-child { margin-bottom: 0; }
+.copy-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.copy-block.is-code .copy-text { font-family: var(--mono); font-size: 13px; line-height: 1.5; }
+.copy-btn { position: absolute; top: 8px; right: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font: 500 12px/1 var(--headline); color: var(--muted); background: rgba(255, 255, 255, .03); transition: color .2s, border-color .2s; }
+.copy-btn:hover { color: var(--fg); border-color: var(--line-strong); }
 .msg-error { border: 1px solid rgba(255, 61, 112, .35); background: rgba(255, 61, 112, .06); color: #ffb3c6; border-radius: 10px; padding: 10px 14px; font-size: 14px; }
 .turn-sep { display: flex; justify-content: center; }
 .turn-sep span { font: 400 10.5px var(--mono); color: var(--faint); opacity: .7; }

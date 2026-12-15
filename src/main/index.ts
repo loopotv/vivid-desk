@@ -317,6 +317,8 @@ ipcMain.handle('files:share', async (_e, src: Src) => {
   shell.showItemInFolder(p);
   return img.isEmpty() ? 'shown' : 'copied';
 });
+// "Copia" on a text box of the chat: through main, so it works without the window having focus.
+ipcMain.handle('text:copy', (_e, text: unknown) => { clipboard.writeText(String(text ?? '').slice(0, 1_000_000)); return true; });
 ipcMain.handle('files:copy', async (_e, src: Src) => {
   const { bytes } = await bytesOf(src);
   const img = nativeImage.createFromBuffer(bytes);

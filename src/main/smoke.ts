@@ -1,4 +1,4 @@
-import { app, nativeImage, type BrowserWindow } from 'electron';
+import { app, clipboard, nativeImage, type BrowserWindow } from 'electron';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createProject, fixClaudeCosts, listProjects, newSession, openFolder, projectDir, readProject, saveProject, type ChatItem, type Project } from './projects';
@@ -436,6 +436,10 @@ export async function smoke(win: BrowserWindow, shot: string) {
   process.env.VIVID_API_KEY ??= 'vk_smoke';
   await check('vivid-mcp', async () => { const names = await mcpToolNames(vividStdio()); if (names.length < 20) throw new Error(`solo ${names.length} tool`); return `${names.length} tool`; });
 
+  // A reply with a ```testo block and an old-style "> " quote: both must become Copia boxes.
+  const copyP: Project = createProject('Smoke testo da copiare');
+  copyP.items = [{ kind: 'text', id: 'c1', text: 'Ecco la didascalia:\n\n```testo\nRiga uno del post\nRiga due 💍\n```\n\nE una vecchia citazione:\n\n> Prima riga\n> Seconda riga\n\nComando:\n\n```bash\nffprobe a.mp4\n```' }];
+  saveProject(copyP);
   const other: Project = createProject('Smoke cliente B');
   writeFileSync(join(projectDir(other.slug), '01-brief', 'brief B.md'), 'B');
   await win.webContents.executeJavaScript(`localStorage.setItem('lastProject', ${JSON.stringify(p.slug)}); localStorage.setItem('fileView', 'grid'); location.reload()`);
@@ -910,6 +914,29 @@ parent.postMessage({ vdeskPreview: out }, '*');
     if (!/riaperta/.test(notice) || !/renderer chiuso/.test(added)) throw new Error(`avviso "${notice}" · log "${added.slice(0, 160)}"`);
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('[data-desk-notice] .link')].find((b) => b.textContent.trim() === 'Chiudi')?.click(); 'ok'`);
     return `riaperta con avviso, log: ${added.trim().split(' | ')[0].slice(0, 90)}`;
+  });
+  await check('copy text', async () => {
+    const js = (code: string) => win.webContents.executeJavaScript(code) as Promise<string>;
+    const open = async (name: string) => {
+      await js(`[...document.querySelectorAll('.pitem')].find((x) => x.textContent.includes(${JSON.stringify(name)}))?.click()`);
+      for (let i = 0; i < 50 && !(await js(`document.querySelector('.ptitle')?.value === ${JSON.stringify(name)} ? 'on' : ''`)); i++) await new Promise((r) => setTimeout(r, 100));
+    };
+    await open(copyP.name);
+    await new Promise((r) => setTimeout(r, 300));
+    const boxes = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('[data-copy-block]')].map((b) => ({ text: b.querySelector('.copy-text').textContent, mono: b.classList.contains('is-code') })))`)) as Array<{ text: string; mono: boolean }>;
+    // The system clipboard is the user's: put back what was there.
+    const before = clipboard.readText();
+    clipboard.writeText('prima');
+    await js(`document.querySelector('[data-copy-block] .copy-btn').click()`);
+    await new Promise((r) => setTimeout(r, 300));
+    const copied = clipboard.readText();
+    clipboard.writeText(before);
+    const label = await js(`document.querySelector('[data-copy-block] .copy-btn').textContent`);
+    await open(p.name);
+    const want = ['Riga uno del post\nRiga due 💍', 'Prima riga\nSeconda riga', 'ffprobe a.mp4'];
+    if (boxes.length !== 3 || boxes.some((b, i) => b.text !== want[i]) || boxes[0].mono || !boxes[2].mono || copied !== want[0] || !label.includes('Copiato')) throw new Error(`${JSON.stringify(boxes)} copiato=${JSON.stringify(copied)} ${label}`);
+    if (!systemPrompt('claude').includes('```testo') || !systemPrompt('vivid').includes('```testo')) throw new Error('istruzione ```testo mancante');
+    return '3 riquadri (testo, citazione senza >, comando), Copia → appunti identici';
   });
   await check('screenshot', async () => { writeFileSync(shot, (await win.webContents.capturePage()).toPNG()); return shot; });
 
