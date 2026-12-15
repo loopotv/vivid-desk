@@ -62,7 +62,8 @@ Crea un progetto, esegue i turni, stampa eventi e consumo, rifiuta ogni richiest
   - `VDESK_MODEL`: modello da usare;
   - `VDESK_TEST_DIR`: apre la cartella;
   - `VDESK_TEST_ALLOW`: motivi di permesso da approvare, es. `Comando da terminale`;
-  - `VDESK_SHOT_FILES=1`: screenshot con il pannello File aperto.
+  - `VDESK_SHOT_FILES=1`: screenshot con il pannello File aperto;
+  - `VDESK_USER_DATA`: profilo separato (impostazioni, chiavi, cartelle collegate). Per test e audit, così non si toccano le impostazioni vere.
 
 ## Struttura del progetto, galleria e previz
 
@@ -91,4 +92,5 @@ Ogni nuovo progetto nasce con queste cartelle (per una cartella aperta con "Apri
 - Motore Claude: il Bash di Claude Code su Windows è Git Bash. L'app lo cerca in Program Files / LocalAppData (o `CLAUDE_CODE_GIT_BASH_PATH`); se manca, il tool Bash viene tolto. Non ancora provato su Windows con una chiave vera.
 - URL dei file: `C:\x\a.png` → `vdesk-file://local/C:/x/a.png`; `urlPath` in index.ts toglie la `/` iniziale.
 - La finestra usa i controlli standard di Windows (niente `hiddenInset`).
-- Smoke test: `VDESK_SMOKE=/percorso/shot.png` sull'app impacchettata. Prova file, terminale, URL, miniature, Definitivo, vivid-mcp incluso e pannello File; scrive anche `shot.png.json`; exit 1 se qualcosa fallisce.
+- Smoke test: `VDESK_SMOKE=/percorso/shot.png` sull'app impacchettata. Prova file, terminale, URL, miniature, Definitivo, vivid-mcp incluso e pannello File; scrive anche `shot.png.json`; exit 1 se qualcosa fallisce. Dalla 0.6.5 controlla anche i punti dell'audit del 15/12: bozza per progetto, Nuova chat, Automatica limitata al progetto, risultati di `vivid_wait_jobs`, file di stato danneggiato, render distinti. In locale, senza impacchettare: `npm run build && VDESK_SMOKE=/tmp/s/shot.png VDESK_PROJECTS_DIR=/tmp/s/projects VDESK_USER_DATA=/tmp/s/profilo npx electron-vite preview`.
+- Stato del progetto: `.vivid-desk.json` viene scritto in modo atomico (file temporaneo + rename) e la versione leggibile precedente resta in `.vivid-desk.bak.json`, usata se il file principale è danneggiato. Le chat chiuse con Nuova chat vanno in `.vivid-desk-chats/`. Tutti e tre sono nascosti ai tool del modello.
