@@ -315,6 +315,9 @@ export async function send(project: Project, text: string, attachments: string[]
           // a video rendering) rewrote the whole context at 1.25x. ciao, 15/12: 4.1M tokens rewritten,
           // two thirds of the bill; with 1 hour the same session costs about half.
           CLAUDE_CODE_PROMPT_CACHE_TTL: '1h',
+          // The Agent tool brings the SDK's own subagents too (general-purpose, Explore, Plan…), which
+          // run on the director's model: only the executor is offered.
+          ...(executor ? { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1' } : {}),
         },
       },
     });
