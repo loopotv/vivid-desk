@@ -256,11 +256,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
-          # Say in the notes whether each platform is signed.
-          note=""
-          for f in dist/signed-*.txt; do os=$(basename "$f" .txt | sed 's/signed-//'); grep -q "signed=1" "$f" && note="$note- $os: firmata\n" || note="$note- $os: NON firmata (al primo avvio: tasto destro → Apri su macOS, \"Ulteriori informazioni → Esegui comunque\" su Windows)\n"; done
+          # Say in the notes whether each platform is signed, with the first-launch step only for its own platform.
+          signed="" unsigned=""
+          for f in dist/signed-*.txt; do
+            os=$(basename "$f" .txt | sed 's/signed-//')
+            if grep -q "signed=1" "$f"; then signed="$signed- $os: firmata.\n"
+            elif [ "$os" = macOS ]; then unsigned="$unsigned- macOS: al primo avvio, tasto destro sull'app → Apri.\n"
+            else unsigned="$unsigned- $os: al primo avvio, \"Ulteriori informazioni\" → \"Esegui comunque\".\n"; fi
+          done
           rm -f dist/signed-*.txt
-          printf "%b" "$note" > notes.md
+          { [ -n "$unsigned" ] && printf "**Build non firmate**:\n%b\n" "$unsigned"; [ -n "$signed" ] && printf "%b\n" "$signed"; } > notes.md || true
           gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             && gh release upload "$GITHUB_REF_NAME" dist/* --clobber -R "$GITHUB_REPOSITORY" \
             || gh release create "$GITHUB_REF_NAME" dist/* --prerelease --generate-notes --notes-file notes.md -R "$GITHUB_REPOSITORY"
