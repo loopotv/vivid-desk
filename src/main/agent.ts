@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { query, type CanUseTool, type McpServerConfig, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ChatItem, Media, Project } from './projects';
 import { jobTotal, projectDir, saveProject } from './projects';
+import { shellRisk } from './shell-risk';
 import { engineOf, getAnthropicKey, getSettings, getVividKey, VIVID_PREFIX } from './settings';
 import { projectContext, systemPrompt } from './prompt';
 import { extractMedia, jobCredits, resolveKind } from './media';
@@ -28,6 +29,7 @@ export type AgentEvent =
   | { type: 'cost'; slug: string; costUsd: number; credits: number; jobCredits: number };
 
 const SPEND = 'Spende crediti';
+const SHELL_REASON = 'Comando da terminale';
 /** Automatic mode, but the balance is unreadable: the per-turn cap is blind, so this call asks. */
 const BLIND = 'Spende crediti e non riesco a leggere il saldo: il tetto del turno non può controllare';
 const isSpendReason = (r: string) => r === SPEND || r === BLIND;
@@ -67,7 +69,12 @@ function approvalReason(tool: string, input: Record<string, unknown>, dir: strin
     const target = resolveIn(dir, input.file_path ?? input.path ?? input.notebook_path);
     return isInside(dir, target) ? null : 'Scrive fuori dalla cartella del progetto';
   }
-  if (SHELL.has(name)) return 'Comando da terminale';
+  if (SHELL.has(name)) {
+    // Automatic mode: ordinary commands go ahead; the ones that can do harm outside the project still ask.
+    if (getSettings().confirmSpend) return SHELL_REASON;
+    const risk = shellRisk(String(input.command ?? ''), dir);
+    return risk ? `Comando da terminale: ${risk}` : null;
+  }
   if (name.startsWith('vivid_')) return !getSettings().confirmSpend || FREE.has(name) ? null : SPEND;
   // Offline editing: free, no network; only the files it writes must stay in the project folder.
   if (isTimelineTool(name)) {
@@ -183,7 +190,12 @@ export function approvePendingSpend(slug: string): number {
   const r = running.get(slug);
   if (!r) return 0;
   let n = 0;
-  for (const p of [...r.pending.values()]) if (p.reason === SPEND) { r.pending.delete(p.requestId); p.resolve(true); n++; }
+  const dir = projectDir(slug);
+  for (const p of [...r.pending.values()]) {
+    // A terminal command waiting for "Procedi" goes ahead too, unless automatic mode would still ask for it.
+    const goes = p.reason === SPEND || (p.reason === SHELL_REASON && !shellRisk(String((p.input as { command?: unknown })?.command ?? ''), dir));
+    if (goes) { r.pending.delete(p.requestId); p.resolve(true); n++; }
+  }
   return n;
 }
 /**

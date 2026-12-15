@@ -988,7 +988,7 @@ export function App() {
           {settings && (
             <div className="composer-meta">
                 <button className={`auto ${settings.confirmSpend ? '' : 'on'}`} onClick={() => void setAuto(settings.confirmSpend)}
-                  title={settings.confirmSpend ? 'Ora chiede conferma prima di ogni generazione che spende crediti. Clic: da qui in poi procede da solo, in tutti i progetti (le conferme già in attesa negli altri progetti restano da dare lì). Il modello VIVID e il consulente spendono a ogni passaggio senza chiedere.' : 'Procede da solo con le generazioni che spendono crediti; chiede comunque quando non riesce a leggere il saldo. Clic: torna a chiedere conferma.'}>
+                  title={settings.confirmSpend ? 'Ora chiede conferma prima di ogni generazione che spende crediti e di ogni comando da terminale. Clic: da qui in poi procede da solo, in tutti i progetti (le conferme già in attesa negli altri progetti restano da dare lì). Il modello VIVID e il consulente spendono a ogni passaggio senza chiedere.' : 'Procede da solo con le generazioni che spendono crediti e con i comandi da terminale. Chiede comunque per i comandi che possono toccare il computer fuori dal progetto (amministratore, cancellazioni di cartelle, scritture fuori dalla cartella, script scaricati, chiavi, installazioni, git push) e quando non riesce a leggere il saldo. Clic: torna a chiedere conferma.'}>
                   <span className="auto-knob" />Automatica
                 </button>
             </div>
