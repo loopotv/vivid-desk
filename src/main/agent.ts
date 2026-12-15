@@ -315,6 +315,9 @@ export async function send(project: Project, text: string, attachments: string[]
           // a video rendering) rewrote the whole context at 1.25x. ciao, 15/12: 4.1M tokens rewritten,
           // two thirds of the bill; with 1 hour the same session costs about half.
           CLAUDE_CODE_PROMPT_CACHE_TTL: '1h',
+          // Every step rereads the whole context: ciao reached 340k tokens (about $5 to reload it, $0.25
+          // a step). Past ~150k the SDK summarises the conversation and goes on from the summary.
+          CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(COMPACT_WINDOW),
           // The Agent tool brings the SDK's own subagents too (general-purpose, Explore, Plan…), which
           // run on the director's model: only the executor is offered.
           ...(executor ? { CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1' } : {}),
@@ -323,6 +326,10 @@ export async function send(project: Project, text: string, attachments: string[]
     });
 
     for await (const m of q as AsyncIterable<SDKMessage>) {
+      if (m.type === 'system' && m.subtype === 'compact_boundary') {
+        console.log(`vivid-desk: conversazione riassunta (${JSON.stringify((m as { compact_metadata?: unknown }).compact_metadata ?? {})})`);
+        continue;
+      }
       if (m.type === 'system' && m.subtype === 'init') {
         project.sessionId = m.session_id;
         const bad = m.mcp_servers.find((s) => s.name === 'vivid' && s.status !== 'connected');
@@ -396,6 +403,9 @@ export async function send(project: Project, text: string, attachments: string[]
     emit({ type: 'busy', slug, busy: false });
   }
 }
+
+/** Context size (tokens) the Claude engine summarises near; VDESK_COMPACT_WINDOW overrides (SDK minimum 100k). */
+export const COMPACT_WINDOW = Math.max(100_000, Number(process.env.VDESK_COMPACT_WINDOW) || 160_000);
 
 /** Only a cheaper model helps: with Haiku (or Sonnet directing Sonnet) the model does everything itself. */
 export function executorFor(model: string, executor: string): string {

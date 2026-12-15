@@ -7,7 +7,7 @@ import { runLocalTool } from './local-tools';
 import { advisorBrief, closeTurn, fitTurn, mcpToolNames, sandboxPathError, sandboxPaths, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
 import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
-import { answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, executorFor, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, turnCost, vividStdio } from './agent';
+import { answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, COMPACT_WINDOW, executorFor, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, turnCost, vividStdio } from './agent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { canEncrypt, checkKey, getAnthropicKey, getSettings, getVividKey, resetKeysForTest, setSettings } from './settings';
@@ -151,6 +151,7 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const on = systemPrompt('claude', false, true), off = systemPrompt('claude');
     if (bad.length || !on.includes('"esecutore"') || off.includes('"esecutore"') || !off.includes('mcp__desk__vivid_wait_jobs') || off.includes('poll vivid_job_status (or the matching')) throw new Error(JSON.stringify(bad));
     if (getSettings().executor !== 'claude-sonnet-5-5') throw new Error(`predefinito ${getSettings().executor}`);
+    if (COMPACT_WINDOW !== 160_000) throw new Error(`riassunto a ${COMPACT_WINDOW}`);
     return 'Fable/Opus dirigono, Sonnet/Haiku eseguono; attesa job in un passo';
   });
   // vivid_wait_jobs polls the status tools itself and answers once, when every job is done.
