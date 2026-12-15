@@ -1,6 +1,6 @@
 import { app, nativeImage, type BrowserWindow } from 'electron';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { createProject, listProjects, newSession, openFolder, projectDir, readProject, saveProject, type Project } from './projects';
 import { applyLayout, moveInto, producesResults, promote } from './layout';
 import { runLocalTool } from './local-tools';
@@ -10,7 +10,10 @@ import { turnBudget } from './turn-budget';
 import { answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, vividStdio } from './agent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { checkKey } from './settings';
+import { canEncrypt, checkKey, getAnthropicKey, getSettings, getVividKey, resetKeysForTest, setSettings } from './settings';
+import { allowed, externalUrl, grant, runsCode } from './access';
+import { PREVIEW_SANDBOX } from '../shared/csp';
+import { homedir, tmpdir } from 'node:os';
 import { extractMedia, jobCredits, jsonBlocks } from './media';
 import { uniqueMedia } from '../shared/results';
 import { nextVersion } from './timeline-tools';
@@ -30,7 +33,23 @@ export async function smoke(win: BrowserWindow, shot: string) {
     try { const r = await fn(); results.push({ step, ok: r !== false, info: typeof r === 'string' ? r.slice(0, 200) : undefined }); }
     catch (e) { results.push({ step, ok: false, info: e instanceof Error ? e.message : String(e) }); }
   };
+  // 0.7.0: the app window's CSP must not block anything Desk itself does. Previews (vdesk-file pages) are tested apart.
+  const cspHits: string[] = [];
+  win.webContents.on('console-message', (_e, _level, message, _line, source) => {
+    if (/Content Security Policy/i.test(message) && !String(source).startsWith('vdesk-file:')) cspHits.push(message.slice(0, 160));
+  });
   await new Promise((r) => win.webContents.once('did-finish-load', () => r(null)));
+  // Upgrade (CI install job): the projects an older version left in VDESK_PROJECTS_DIR all open, chat and files included.
+  if (process.env.VDESK_SMOKE_UPGRADE === '1') await check('existing projects', async () => {
+    const root = getSettings().projectsDir;
+    const onDisk = readdirSync(root).filter((d) => existsSync(join(root, d, '.vivid-desk.json')));
+    const listed = listProjects();
+    if (onDisk.length < 2 || listed.length < onDisk.length) throw new Error(`su disco ${onDisk.length}, in elenco ${listed.length}`);
+    const withChat = listed.map((x) => readProject(x.slug)).find((x) => x && x.items.length > 0) ?? readProject(listed[0].slug)!;
+    const view = JSON.parse(await win.webContents.executeJavaScript(`window.desk.projects.get(${JSON.stringify(withChat.slug)}).then((x) => window.desk.files.list(x.slug).then((f) => JSON.stringify({ items: x.items.length, folder: x.folder, files: f.length })))`) as string) as { items: number; folder: string; files: number };
+    if (view.items !== withChat.items.length || !view.folder || view.files < 1) throw new Error(JSON.stringify(view));
+    return `${listed.length} progetti della versione precedente aperti; "${withChat.name}": ${view.items} messaggi, ${view.files} voci nella cartella`;
+  });
   const p = createProject('Prova àccenti & spazi');
   const dir = projectDir(p.slug);
   const signal = new AbortController().signal;
@@ -657,6 +676,148 @@ window.__timelines = window.__timelines || {}; window.__timelines['smoke'] = tl;
     const white = /rgb\(25[0-5], 25[0-5], 25[0-5]\)/.test(m.bg);
     if (h.right > h.edge + 1 || !h.menu || m.bottom < 0 || m.bottom > m.vh || white) throw new Error(`testata ${header} | impostazioni ${modal}`);
     return `testata entro ${h.edge}px con menu ⋯ · Salva a ${m.bottom}/${m.vh}px · campo ${m.bg}`;
+  });
+  // 0.7.0 (audit p. 6): the window is sandboxed and reaches only the projects' files.
+  await check('window sandbox', async () => {
+    const page = await win.webContents.executeJavaScript(`JSON.stringify({ sandboxed: window.desk.sandboxed, require: typeof require, process: typeof process, desk: typeof window.desk, csp: !!document.querySelector('meta[http-equiv="Content-Security-Policy"]') })`) as string;
+    const j = JSON.parse(page) as { sandboxed: boolean; require: string; process: string; desk: string; csp: boolean };
+    if (j.sandboxed !== true || j.require !== 'undefined' || j.process !== 'undefined' || j.desk !== 'object') throw new Error(page);
+    // The CSP is in the built page only (electron-vite preview and the packaged app), not on the dev server.
+    if (!process.env.ELECTRON_RENDERER_URL && !j.csp) throw new Error('manca la CSP nella pagina');
+    return `sandbox, niente Node nella pagina, CSP ${j.csp ? 'attiva' : 'assente (dev server)'}`;
+  });
+  await check('file access', async () => {
+    const outside = process.platform === 'win32' ? 'C:\\Windows\\win.ini' : '/etc/hosts';
+    const secret = join(homedir(), '.ssh', 'id_rsa');
+    const js = <T,>(code: string) => win.webContents.executeJavaScript(code) as Promise<T>;
+    const errOf = (code: string) => js<string>(`${code}.then(() => 'ok', (e) => 'NO ' + e.message)`);
+    const own = join(dir, '01-brief', 'accesso.png');
+    writeFileSync(own, nativeImage.createFromDataURL('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGN4oGAARAwQCgAkDgTBbmg9sgAAAABJRU5ErkJggg==').toPNG());
+    const r = {
+      inside: allowed(own), outside: allowed(outside), secret: allowed(secret), dotdot: allowed(join(dir, '..', '..', 'x')),
+      fileOut: await status(`vdesk-file://local${enc(outside)}`), thumbOut: await status(`vdesk-thumb://local${enc(outside)}?s=64`),
+      fileIn: await status(`vdesk-file://local${enc(own)}`),
+      bytesOut: await errOf(`window.desk.media.bytes({ path: ${JSON.stringify(outside)} })`),
+      listOut: await errOf(`window.desk.files.list(${JSON.stringify(p.slug)}, ${JSON.stringify(dirname(outside))})`),
+      openOut: await errOf(`window.desk.files.open(${JSON.stringify(outside)})`),
+      sendOut: await errOf(`window.desk.agent.send(${JSON.stringify(p.slug)}, 'x', [${JSON.stringify(secret)}])`),
+      urlFile: await errOf(`window.desk.openUrl('file:///etc/passwd')`),
+      urlJs: externalUrl('javascript:alert(1)'), urlHttps: externalUrl('https://vividai.tv/x'),
+      runs: runsCode(join(dir, 'x.command')) && runsCode(join(dir, 'X.EXE')) && !runsCode(own),
+    };
+    // A file handed over from elsewhere (picker, paste, drop) becomes readable, and only that one.
+    const handed = join(mkdtempSync(join(tmpdir(), 'vdesk-handed-')), 'foto.png');
+    writeFileSync(handed, readFileSync(own));
+    const before = allowed(handed); grant(handed);
+    const after = await status(`vdesk-file://local${enc(handed)}`);
+    const sibling = allowed(join(dirname(handed), 'altro.png'));
+    const bad = r.inside !== true || r.outside || r.secret || r.dotdot || !r.fileOut.startsWith('403') || !r.thumbOut.startsWith('403') || !r.fileIn.startsWith('200')
+      || !r.bytesOut.startsWith('NO') || !r.listOut.startsWith('NO') || !r.openOut.startsWith('NO') || !r.sendOut.startsWith('NO') || !r.urlFile.startsWith('NO')
+      || r.urlJs !== null || r.urlHttps !== 'https://vividai.tv/x' || !r.runs || before || !after.startsWith('200') || sibling;
+    if (bad) throw new Error(JSON.stringify({ ...r, before, after, sibling }));
+    return 'progetto sì, /etc e ~/.ssh no (protocollo, miniature, byte, elenco, apri, allegati, link), file consegnato sì e solo lui';
+  });
+  await check('app csp clean', () => { if (cspHits.length) throw new Error(cspHits.slice(0, 3).join(' | ')); return 'nessun blocco della CSP nella finestra'; });
+  // An HTML preview (previz, a page the model wrote): its scripts run, it reads its own files, it cannot reach Desk or the network.
+  await check('preview isolated', async () => {
+    const pv = join(dir, '04-previz', 'prova-isolamento');
+    mkdirSync(pv, { recursive: true });
+    writeFileSync(join(pv, 'dati.json'), '{"ok":true}');
+    writeFileSync(join(pv, 'modulo.js'), 'export const n = 7;');
+    writeFileSync(join(pv, 'index.html'), `<!doctype html><script>
+addEventListener('error', (e) => parent.postMessage({ vdeskPreview: { error: String(e.message) } }, '*'));
+addEventListener('unhandledrejection', (e) => parent.postMessage({ vdeskPreview: { error: String(e.reason) } }, '*'));
+</script><script type="module">
+import { n } from './modulo.js';
+const out = { module: n };
+try { out.parent = typeof parent.desk; out.parentDoc = !!parent.document.body; } catch (e) { out.parentDoc = 'bloccato'; }
+out.local = await fetch('./dati.json').then((r) => r.json()).then((j) => j.ok, (e) => 'ERR ' + e.message);
+out.net = await fetch('https://vividai.tv/').then(() => 'raggiunta', () => 'bloccata');
+out.outside = await fetch(${JSON.stringify(`vdesk-file://local${enc(process.platform === 'win32' ? 'C:\\Windows\\win.ini' : '/etc/hosts')}`)}).then((r) => r.status, () => 'bloccato');
+try { top.location.href = 'https://vividai.tv/'; out.topNav = 'possibile'; } catch (e) { out.topNav = 'bloccata'; }
+parent.postMessage({ vdeskPreview: out }, '*');
+</script>`);
+    const dbg: string[] = [];
+    const onMsg = (_e: unknown, _l: number, m: string, _ln: number, src: string) => dbg.push(`${src}: ${m}`.slice(0, 200));
+    win.webContents.on('console-message', onMsg);
+    const r = await win.webContents.executeJavaScript(`new Promise((ok) => {
+      const f = document.createElement('iframe');
+      f.setAttribute('sandbox', ${JSON.stringify(PREVIEW_SANDBOX)}); f.style.cssText = 'position:fixed;width:10px;height:10px;opacity:0';
+      const t = setTimeout(() => ok('timeout'), 8000);
+      addEventListener('message', function h(e) { if (e.data && e.data.vdeskPreview) { clearTimeout(t); removeEventListener('message', h); f.remove(); ok(JSON.stringify(e.data.vdeskPreview)); } });
+      f.src = ${JSON.stringify(`vdesk-file://local${enc(join(pv, 'index.html'))}`)};
+      document.body.appendChild(f);
+    })`) as string;
+    await new Promise((res) => setTimeout(res, 300));
+    const still = await win.webContents.executeJavaScript('!!document.querySelector(".ptitle")') as boolean;
+    const j = r === 'timeout' ? null : JSON.parse(r) as Record<string, unknown>;
+    win.webContents.off('console-message', onMsg);
+    if (!j || j.module !== 7 || j.local !== true || j.parentDoc !== 'bloccato' || j.net !== 'bloccata' || j.outside === 200 || !still) throw new Error(`${r} · Desk ancora lì: ${still} · ${dbg.join(' || ')}`);
+    rmSync(pv, { recursive: true, force: true });
+    return `script e file locali sì; Desk, rete e file esterni no (${j.outside}); navigazione della finestra ${j.topNav}`;
+  });
+  // The project's own previz (three.js from the CDN, shots.js as a module) still draws inside the isolated preview.
+  await check('previz in preview', async () => {
+    const html = join(dir, '04-previz', 'index.html');
+    if (!existsSync(html)) throw new Error('manca 04-previz/index.html');
+    const online = await fetch('https://cdn.jsdelivr.net/npm/three@0.170.0/package.json', { signal: AbortSignal.timeout(8000) }).then((r) => r.ok, () => false);
+    const blocked: string[] = [];
+    const onMsg = (_e: unknown, _l: number, m: string) => { if (/Content Security Policy|Refused to/i.test(m)) blocked.push(m.slice(0, 160)); };
+    win.webContents.on('console-message', onMsg);
+    await win.webContents.executeJavaScript(`(() => { const f = document.createElement('iframe'); f.id = 'vdesk-previz-test';
+      f.setAttribute('sandbox', ${JSON.stringify(PREVIEW_SANDBOX)}); f.style.cssText = 'position:fixed;left:0;top:0;width:640px;height:400px;opacity:0.01';
+      f.src = ${JSON.stringify(`vdesk-file://local${enc(html)}`)}; document.body.appendChild(f); return 'ok'; })()`);
+    let state = '';
+    for (let i = 0; i < 40; i++) {
+      await new Promise((res) => setTimeout(res, 250));
+      const frame = win.webContents.mainFrame.frames.find((f) => f.url.includes('04-previz'));
+      if (!frame) continue;
+      state = await frame.executeJavaScript(`JSON.stringify({ shots: document.querySelectorAll('#list .shot').length, err: document.getElementById('err')?.textContent || '', gl: !!document.getElementById('cv')?.getContext })`).catch((e: Error) => `ERR ${e.message}`) as string;
+      if (/"shots":[1-9]/.test(state) || /"err":"[^"]/.test(state)) break;
+    }
+    win.webContents.off('console-message', onMsg);
+    await win.webContents.executeJavaScript(`document.getElementById('vdesk-previz-test')?.remove(); 'ok'`);
+    if (blocked.length) throw new Error(`CSP: ${blocked.slice(0, 2).join(' | ')} · ${state}`);
+    if (!/"shots":[1-9]/.test(state)) { if (!online) return `CDN non raggiungibile: non provata (${state})`; throw new Error(state || 'la previz non si è caricata'); }
+    return `previz caricata nell'anteprima isolata: ${state}`;
+  });
+  // Keys: with no system encryption they stay in memory only, and a plain one left on disk by 0.6.6 is taken off it.
+  await check('keys without encryption', () => {
+    const file = join(app.getPath('userData'), 'settings.json');
+    const saved = existsSync(file) ? readFileSync(file, 'utf8') : null;
+    const envNo = process.env.VDESK_TEST_NO_ENCRYPTION, envKey = process.env.VIVID_API_KEY, envApi = process.env.VDESK_API_URL;
+    delete process.env.VIVID_API_KEY;
+    process.env.VDESK_API_URL = 'http://127.0.0.1:9'; // the fake keys never reach the real API (the window may ask for the balance)
+    try {
+      process.env.VDESK_TEST_NO_ENCRYPTION = '1'; resetKeysForTest();
+      getSettings(); // the one-off clean-up of old plain keys has run: what setSettings writes is what stays
+      setSettings({ vividKey: 'vk_sessione_0123456789', anthropicKey: 'sk-ant-sessione-0123456789' });
+      const disk = readFileSync(file, 'utf8');
+      const s1 = getSettings();
+      const session = getVividKey() === 'vk_sessione_0123456789' && getAnthropicKey() === 'sk-ant-sessione-0123456789' && s1.keyStorage === 'session' && s1.hasVividKey && !/vk_sessione|c2Vzc2lvbmU|KeyEnc/.test(disk);
+      // 0.6.6 wrote Base64 of the key when it could not encrypt: read it, take it off the disk, say so.
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(disk), vividKeyEnc: Buffer.from('vk_vecchia_in_chiaro_42').toString('base64') }));
+      resetKeysForTest();
+      const s2 = getSettings();
+      const legacy = getVividKey() === 'vk_vecchia_in_chiaro_42' && !/vividKeyEnc/.test(readFileSync(file, 'utf8')) && /tolta dal disco/.test(s2.keyNotice ?? '');
+      // Where the system can encrypt, the same plain value is encrypted in place (not on macOS CI: no Keychain prompt there).
+      let encrypted = 'non provato';
+      delete process.env.VDESK_TEST_NO_ENCRYPTION; resetKeysForTest();
+      if (canEncrypt() && !(process.env.CI && process.platform === 'darwin')) {
+        writeFileSync(file, JSON.stringify({ vividKeyEnc: Buffer.from('vk_vecchia_in_chiaro_42').toString('base64') }));
+        const k = getVividKey();
+        const v = (JSON.parse(readFileSync(file, 'utf8')) as { vividKeyEnc?: string }).vividKeyEnc ?? '';
+        encrypted = k === 'vk_vecchia_in_chiaro_42' && v && Buffer.from(v, 'base64').toString('utf8') !== k ? 'cifrata sul posto' : `NO ${k} ${v.slice(0, 12)}`;
+      }
+      if (!session || !legacy || encrypted.startsWith('NO')) throw new Error(JSON.stringify({ session, legacy, encrypted, disk: disk.slice(0, 200), notice: s2.keyNotice }));
+      return `solo in memoria, key in chiaro tolta dal disco con avviso, con cifratura: ${encrypted}`;
+    } finally {
+      if (saved === null) rmSync(file, { force: true }); else writeFileSync(file, saved);
+      if (envNo === undefined) delete process.env.VDESK_TEST_NO_ENCRYPTION; else process.env.VDESK_TEST_NO_ENCRYPTION = envNo;
+      if (envKey !== undefined) process.env.VIVID_API_KEY = envKey;
+      if (envApi === undefined) delete process.env.VDESK_API_URL; else process.env.VDESK_API_URL = envApi;
+      resetKeysForTest();
+    }
   });
   await check('screenshot', async () => { writeFileSync(shot, (await win.webContents.capturePage()).toPNG()); return shot; });
 

@@ -8,7 +8,23 @@
 npm version 0.x.y --no-git-tag-version && git commit -am "0.x.y" && git tag v0.x.y && git push --follow-tags
 ```
 
-Per ora le build della CI non sono firmate. Quando ci sono i certificati: Mac → secrets `CSC_LINK` (p12 in base64), `CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` e `dist:mac` al posto di `dist:mac:unsigned`; Windows → Azure Trusted Signing (`win.azureSignOptions` in electron-builder.yml + secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`).
+Dopo la build, il job `install` installa l'app come un utente: dmg copiato in `/Applications` su macOS, installer NSIS silenzioso (`/S`) su Windows. Esegue lo smoke test dall'app installata, poi la disinstalla. Poi installa la release precedente (l'ultimo tag pubblicato), la fa girare perché lasci progetti e impostazioni, ci installa sopra la nuova versione e rifà lo smoke test con `VDESK_SMOKE_UPGRADE=1`: il controllo `existing projects` richiede che i progetti vecchi si aprano tutti, con chat e file. La pre-release si pubblica solo se passano sia `build` sia `install`.
+
+## Firma nella CI
+
+La build si firma da sola quando trova i certificati, altrimenti esce non firmata e la CI lo segnala con un avviso. Le note della release dicono per ogni piattaforma se è firmata. Per rifiutare un tag non firmato: variabile del repo `REQUIRE_SIGNED=1`.
+
+| Dove | Nome | Cosa |
+|------|------|------|
+| Secret | `MAC_CSC_LINK` | certificato Developer ID Application esportato in .p12, in base64 (`base64 -i cert.p12 \| pbcopy`) |
+| Secret | `MAC_CSC_KEY_PASSWORD` | la password del .p12 |
+| Secret | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | notarizzazione (vedi sotto) |
+| Secret | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | service principal con il ruolo *Trusted Signing Certificate Profile Signer* |
+| Variabile | `AZURE_SIGN_ENDPOINT` | es. `https://weu.codesigning.azure.net` |
+| Variabile | `AZURE_SIGN_ACCOUNT`, `AZURE_SIGN_PROFILE` | nome dell'account Trusted Signing e del certificate profile |
+| Variabile | `AZURE_SIGN_PUBLISHER` | il nome del certificato (CN), es. `VIVID` |
+
+Con la firma la CI controlla anche il risultato: `codesign --verify --deep --strict`, `spctl` deve dire `source=Notarized Developer ID` e `stapler validate` deve passare su macOS; `Get-AuthenticodeSignature` deve dare `Valid` su exe e installer Windows.
 
 # macOS: firma e notarizzazione in locale
 

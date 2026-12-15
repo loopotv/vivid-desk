@@ -168,7 +168,7 @@ async function openComposition(htmlPath: string, width: number, height: number):
 async function encoderWindow(): Promise<BrowserWindow> {
   const w = new BrowserWindow({
     show: false, width: 640, height: 360, paintWhenInitiallyHidden: true,
-    webPreferences: { preload: join(here, '../preload/index.cjs'), sandbox: false, contextIsolation: true, backgroundThrottling: false },
+    webPreferences: { preload: join(here, '../preload/index.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false },
   });
   if (process.env.ELECTRON_RENDERER_URL) await w.loadURL(`${process.env.ELECTRON_RENDERER_URL}/render.html`);
   else await w.loadFile(join(here, '../renderer/render.html'));

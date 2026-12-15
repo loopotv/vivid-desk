@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { PREVIEW_SANDBOX } from '../shared/csp';
 import type { Account, AgentEvent, ChatItem, DirEntry, Media, ModelOption, Project, ProjectSummary, Settings } from './types';
 import { base, desk, errText, fileUrl, IMG, isDefaultName, srcOf, thumbUrl, titleFrom } from './util';
 import { Thinking } from './Thinking';
@@ -153,7 +154,8 @@ function Lightbox({ items, index, slug, tick, onIndex, onClose, onUse, onMoved, 
         {m.kind === 'image' && <img key={src} src={src} onLoad={(e) => setMeta(`${e.currentTarget.naturalWidth}×${e.currentTarget.naturalHeight}`)} />}
         {m.kind === 'video' && <video key={src} src={src} controls autoPlay loop onLoadedMetadata={(e) => setMeta(`${e.currentTarget.videoWidth}×${e.currentTarget.videoHeight} · ${e.currentTarget.duration.toFixed(1)} s`)} />}
         {m.kind === 'audio' && <audio key={src} src={src} controls autoPlay onLoadedMetadata={(e) => setMeta(`${e.currentTarget.duration.toFixed(1)} s`)} />}
-        {m.kind === 'page' && <iframe key={`${src}-${tick}`} src={src} className="lb-page" />}
+        {/* No origin, no top navigation, no pop-ups: the page cannot reach Desk. vdesk-file adds a CSP with no network to send to. */}
+        {m.kind === 'page' && <iframe key={`${src}-${tick}`} src={src} className="lb-page" sandbox={PREVIEW_SANDBOX} />}
         {m.kind === 'text' && <TextView key={`${src}-${tick}`} url={src} />}
         {m.kind === 'file' && <p className="muted">Anteprima non disponibile.</p>}
         {(image || m.kind === 'video' || m.kind === 'audio') && (
@@ -496,14 +498,19 @@ function SettingsPanel({ settings, onClose, onSaved }: { settings: Settings; onC
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="eyebrow">Impostazioni</div>
         <div className="modal-body">
+          {settings.keyStorage === 'session' && (
+            <p className="key-session" data-key-session>
+              {settings.keyNotice ?? 'Questo computer non può cifrare le key: quelle che inserisci valgono solo finché Desk resta aperto e non vengono scritte sul disco.'}
+            </p>
+          )}
           <label>API key VIVID
-            <input type="password" placeholder={settings.hasVividKey ? (settings.vividKeySource === 'env' ? 'presa da VIVID_API_KEY' : '•••• salvata') : 'vk_…'} value={vividKey} onChange={(e) => setVividKey(e.target.value)} />
-            <small>Da vividai.tv → Impostazioni → API key. {desk.platform === 'darwin' ? 'Resta cifrata nel portachiavi del Mac.' : desk.platform === 'win32' ? 'Resta cifrata con la protezione dati di Windows.' : 'Resta cifrata sul computer.'}</small>
+            <input type="password" placeholder={settings.hasVividKey ? (settings.vividKeySource === 'env' ? 'presa da VIVID_API_KEY' : settings.keyStorage === 'session' ? '•••• solo per questa sessione' : '•••• salvata') : 'vk_…'} value={vividKey} onChange={(e) => setVividKey(e.target.value)} />
+            <small>Da vividai.tv → Impostazioni → API key. {settings.keyStorage === 'session' ? 'Non viene salvata: vale fino alla chiusura di Desk.' : desk.platform === 'darwin' ? 'Resta cifrata nel portachiavi del Mac.' : desk.platform === 'win32' ? 'Resta cifrata con la protezione dati di Windows.' : 'Resta cifrata sul computer.'}</small>
             {verdict(checks.vivid)}
             {settings.vividKeySource === 'settings' && <button className="link" onClick={() => void remove('vivid')}>Rimuovi la key salvata</button>}
           </label>
           <label>API key Anthropic {settings.claudeLogin ? '(facoltativa)' : '(per i modelli Claude)'}
-            <input type="password" placeholder={settings.hasAnthropicKey ? '•••• salvata' : 'sk-ant-…'} value={anthropicKey} onChange={(e) => setAnthropicKey(e.target.value)} />
+            <input type="password" placeholder={settings.hasAnthropicKey ? (settings.keyStorage === 'session' ? '•••• solo per questa sessione' : '•••• salvata') : 'sk-ant-…'} value={anthropicKey} onChange={(e) => setAnthropicKey(e.target.value)} />
             <small>{settings.claudeLogin ? "Vuota = usa l'accesso di Claude Code già fatto su questo computer." : 'Da console.anthropic.com. Senza key usa i modelli VIVID, pagati in crediti.'}</small>
             {verdict(checks.anthropic)}
             {settings.hasAnthropicKey && <button className="link" onClick={() => void remove('anthropic')}>Rimuovi la key salvata</button>}

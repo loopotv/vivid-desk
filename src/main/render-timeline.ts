@@ -5,6 +5,7 @@ import { BrowserWindow, ipcMain } from 'electron';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { grant } from './access';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const jobs = new Map<number, { out: string; onProgress?: (pct: number) => void }>();
@@ -38,7 +39,7 @@ async function renderWindow(): Promise<BrowserWindow> {
   const w = new BrowserWindow({
     show: false, width: 640, height: 360, paintWhenInitiallyHidden: true,
     // No throttling: the window is never shown and the render loop must run at full speed.
-    webPreferences: { preload: join(here, '../preload/index.cjs'), sandbox: false, contextIsolation: true, backgroundThrottling: false },
+    webPreferences: { preload: join(here, '../preload/index.cjs'), sandbox: true, contextIsolation: true, backgroundThrottling: false },
   });
   if (process.env.ELECTRON_RENDERER_URL) await w.loadURL(`${process.env.ELECTRON_RENDERER_URL}/render.html`);
   else await w.loadFile(join(here, '../renderer/render.html'));
@@ -48,6 +49,7 @@ async function renderWindow(): Promise<BrowserWindow> {
 /** Duration, kind and size of local media files, measured by Chromium (no ffprobe). */
 export async function probeMedia(paths: string[]): Promise<Probe[]> {
   if (!paths.length) return [];
+  grant(...paths); // the render window reads them through vdesk-file://
   const w = await renderWindow();
   try { return await w.webContents.executeJavaScript(`window.vdeskProbe(${JSON.stringify(paths)})`) as Probe[]; }
   finally { if (!w.isDestroyed()) w.destroy(); }
@@ -55,6 +57,7 @@ export async function probeMedia(paths: string[]): Promise<Probe[]> {
 
 /** Beat grid + transient peaks of a local audio file, computed offline in the render window. */
 export async function analyzeAudio(path: string, name: string, maxSeconds?: number): Promise<BeatAnalysis> {
+  grant(path);
   const w = await renderWindow();
   try { return await w.webContents.executeJavaScript(`window.vdeskAnalyze(${JSON.stringify(path)}, ${JSON.stringify(name)}, ${maxSeconds ?? 'undefined'})`) as BeatAnalysis; }
   finally { if (!w.isDestroyed()) w.destroy(); }
@@ -63,6 +66,7 @@ export async function analyzeAudio(path: string, name: string, maxSeconds?: numb
 export async function renderTimeline(projectPath: string, outPath: string, opts: { onProgress?: (pct: number) => void; signal?: AbortSignal } = {}): Promise<RenderResult> {
   wire();
   const project = await readTimeline(projectPath);
+  grant(...(project.assets ?? []).map((a) => (typeof a.localPath === 'string' ? a.localPath : undefined)));
   const w = await renderWindow();
   const id = w.webContents.id;
   jobs.set(id, { out: outPath, onProgress: opts.onProgress });

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, protocol, shell, ShareMenu } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, protocol, session, shell, ShareMenu } from 'electron';
 import { existsSync, mkdtempSync, readdirSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, relative, sep } from 'node:path';
@@ -11,6 +11,8 @@ import { sniffImage } from './media';
 import { fileResponse } from './file-response';
 import { isDefaultName, titleFrom } from '../shared/title';
 import { applyLayout, hasLayout, isUntouchedLayout, moveInto, promote, saveOwnFile } from './layout';
+import { allowed, externalUrl, grant, grantProject, mustAllow, runsCode } from './access';
+import { PAGE_CSP } from '../shared/csp';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 let win: BrowserWindow | null = null;
@@ -19,7 +21,7 @@ let win: BrowserWindow | null = null;
 const open = new Map<string, Project>();
 function getProject(slug: string): Project {
   let p = open.get(slug);
-  if (!p) { p = readProject(slug) ?? undefined; if (!p) throw new Error(`Progetto ${slug} non trovato`); markInterrupted(p); open.set(slug, p); }
+  if (!p) { p = readProject(slug) ?? undefined; if (!p) throw new Error(`Progetto ${slug} non trovato`); markInterrupted(p); grantProject(p); open.set(slug, p); }
   return p;
 }
 
@@ -48,14 +50,28 @@ function notifyApproval(slug: string, reason: string, tool: string) {
   n.show();
 }
 
+/** The app's own page: the dev server, or index.html of the build. */
+function isAppUrl(url: string): boolean {
+  if (process.env.ELECTRON_RENDERER_URL) return url.startsWith(process.env.ELECTRON_RENDERER_URL);
+  try { return new URL(url).protocol === 'file:' && fileURLToPath(url) === join(here, '../renderer/index.html'); } catch { return false; }
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 920, minWidth: 980, minHeight: 640,
     backgroundColor: '#050706',
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 18 } } : { autoHideMenuBar: true }),
-    webPreferences: { preload: join(here, '../preload/index.cjs'), sandbox: false, contextIsolation: true },
+    webPreferences: { preload: join(here, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' }; });
+  // New windows: never inside Desk; web links go to the browser, anything else (file:, custom schemes) nowhere.
+  win.webContents.setWindowOpenHandler(({ url }) => { const ok = externalUrl(url); if (ok) void shell.openExternal(ok); return { action: 'deny' }; });
+  // The window never leaves the app's own page (a dropped file or a link would replace Desk with it).
+  win.webContents.on('will-navigate', (e, url) => {
+    if (isAppUrl(url)) return;
+    e.preventDefault();
+    const ok = externalUrl(url); if (ok) void shell.openExternal(ok);
+  });
+  win.webContents.on('will-attach-webview', (e) => e.preventDefault());
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL);
   else void win.loadFile(join(here, '../renderer/index.html'));
   win.on('closed', () => { win = null; });
@@ -107,8 +123,13 @@ ipcMain.handle('projects:openFolder', async () => {
   return p;
 });
 ipcMain.handle('projects:unlink', (_e, slug: string) => { if (isBusy(slug)) throw new Error('Aspetta che finisca il turno'); unlinkFolder(slug); open.delete(slug); });
-ipcMain.handle('files:list', (_e, slug: string, sub?: string) => listDir(sub ?? projectDir(slug)));
-ipcMain.handle('files:open', (_e, path: string) => shell.openPath(path));
+ipcMain.handle('files:list', (_e, slug: string, sub?: string) => listDir(sub === undefined ? projectDir(slug) : mustAllow(sub)));
+/** A document opens in its app; a script or an app is shown in its folder instead (see access.ts). */
+ipcMain.handle('files:open', (_e, path: string) => {
+  const p = mustAllow(path);
+  if (runsCode(p)) { shell.showItemInFolder(p); return ''; }
+  return shell.openPath(p);
+});
 ipcMain.handle('projects:hasLayout', (_e, slug: string) => hasLayout(projectDir(slug)));
 ipcMain.handle('projects:applyLayout', (_e, slug: string) => applyLayout(projectDir(slug), getProject(slug).name));
 /** "Definitivo": 05-lavorazione → 06-definitivi; returns the new path. */
@@ -139,7 +160,10 @@ ipcMain.handle('files:watch', (_e, slug: string | null) => {
 });
 
 ipcMain.handle('agent:send', (_e, slug: string, text: string, attachments: string[]) => {
-  void send(getProject(slug), text, attachments, emit);
+  // Only files the user handed over: a path typed into the call would send any file to the model.
+  const refused = (attachments ?? []).filter((a) => !allowed(a));
+  if (refused.length) throw new Error(`Allegato fuori dai progetti di Desk: ${refused[0]}`);
+  void send(getProject(slug), text, attachments ?? [], emit);
 });
 ipcMain.handle('agent:stop', (_e, slug: string) => stop(slug));
 ipcMain.handle('agent:permission', (_e, slug: string, requestId: string, ok: boolean, scope?: 'once' | 'turn') => answerPermission(slug, requestId, ok, scope));
@@ -148,9 +172,13 @@ ipcMain.handle('results:retry', async (_e, slug: string, key: string) => { await
 
 ipcMain.handle('files:pick', async () => {
   const r = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Media', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'webm', 'mp3', 'wav', 'm4a', 'pdf', 'txt', 'json'] }] });
-  return r.canceled ? [] : r.filePaths;
+  if (r.canceled) return [];
+  grant(...r.filePaths);
+  return r.filePaths;
 });
-ipcMain.handle('files:reveal', (_e, path: string) => shell.showItemInFolder(path));
+ipcMain.handle('files:reveal', (_e, path: string) => shell.showItemInFolder(mustAllow(path)));
+/** From the preload only, for a file the user dropped (webUtils gives a path only for a real dropped file). */
+ipcMain.on('files:grant', (e, path: string) => { if (path) grant(path); e.returnValue = true; });
 
 /**
  * Files copied in Finder / Explorer: the clipboard holds their paths, not their bytes.
@@ -171,7 +199,9 @@ function clipboardPaths(): string[] {
       if (raw) out.push(raw);
     }
   } catch { /* nothing usable */ }
-  return out.filter((p) => existsSync(p));
+  const ok = out.filter((p) => existsSync(p));
+  grant(...ok);
+  return ok;
 }
 ipcMain.on('files:clipPaths', (e) => { e.returnValue = clipboardPaths(); });
 
@@ -182,7 +212,9 @@ ipcMain.on('files:clipPaths', (e) => { e.returnValue = clipboardPaths(); });
 ipcMain.handle('files:attachBytes', (_e, slug: string | null, name: string, bytes: Uint8Array) => {
   if (bytes.byteLength > 200 * 1024 * 1024) throw new Error('File troppo grande');
   const dir = slug ? projectDir(slug) : join(app.getPath('userData'), 'allegati');
-  return saveOwnFile(dir, slug ? 'allegati' : '', name, bytes);
+  const saved = saveOwnFile(dir, slug ? 'allegati' : '', name, bytes);
+  grant(saved);
+  return saved;
 });
 
 /* ---------- image tools: compare, marks for the retouch, text on images, share ---------- */
@@ -191,7 +223,7 @@ ipcMain.handle('files:attachBytes', (_e, slug: string | null, name: string, byte
 type Src = { path?: string; url?: string };
 async function bytesOf(src: Src): Promise<{ bytes: Buffer; type: string }> {
   if (src.path) {
-    const bytes = await readFile(src.path);
+    const bytes = await readFile(mustAllow(src.path));
     return { bytes, type: sniffImage(bytes) ?? 'application/octet-stream' };
   }
   if (!src.url || !/^https?:\/\//.test(src.url)) throw new Error('Nessun file');
@@ -203,7 +235,7 @@ async function bytesOf(src: Src): Promise<{ bytes: Buffer; type: string }> {
 }
 /** A local path for sharing: the file itself, or a temporary copy of a remote result. */
 async function localCopy(src: Src): Promise<string> {
-  if (src.path) return src.path;
+  if (src.path) return mustAllow(src.path);
   const { bytes, type } = await bytesOf(src);
   const ext = ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'video/mp4': '.mp4', 'audio/mpeg': '.mp3' } as Record<string, string>)[type] ?? (extname(new URL(src.url!).pathname) || '.bin');
   const dir = mkdtempSync(join(app.getPath('temp'), 'vivid-share-'));
@@ -293,7 +325,7 @@ ipcMain.handle('projects:prune', async (_e, keep?: string) => {
   }
   return n;
 });
-ipcMain.handle('url:open', (_e, url: string) => shell.openExternal(url));
+ipcMain.handle('url:open', (_e, url: string) => { const ok = externalUrl(url); if (!ok) throw new Error('Link non ammesso'); return shell.openExternal(ok); });
 
 /** Test hook: VDESK_TEST_PROMPT=<text> [VDESK_SHOT=<png>] runs one turn in a fresh project, logs events, screenshots, quits. */
 async function selfTest(prompt: string) {
@@ -355,13 +387,19 @@ void app.whenReady().then(() => {
   protocol.handle('vdesk-file', async (req) => {
     try {
       // Range requests (seeking in <video>) and CORS (canvas stays untainted): see file-response.ts.
-      return await fileResponse(urlPath(new URL(req.url)), req.headers.get('range'));
+      const path = urlPath(new URL(req.url));
+      if (!allowed(path)) return new Response(null, { status: 403 });
+      const r = await fileResponse(path, req.headers.get('range'));
+      // An HTML preview (previz, a page the model wrote): local files and its libraries, no network to send to.
+      if (/\.html?$/i.test(path)) r.headers.set('content-security-policy', PAGE_CSP);
+      return r;
     } catch { return new Response(null, { status: 404 }); }
   });
   protocol.handle('vdesk-thumb', async (req) => {
     const u = new URL(req.url);
     const path = urlPath(u);
     const size = Math.min(Math.max(Number(u.searchParams.get('s')) || 360, 64), 1024);
+    if (!allowed(path)) return new Response(null, { status: 403 });
     try {
       const key = `${path}|${statSync(path).mtimeMs}|${size}`;
       let buf = thumbs.get(key);
@@ -397,9 +435,19 @@ void app.whenReady().then(() => {
       return new Response(e instanceof Error ? e.message : String(e), { status: 404 });
     }
   });
+  // Permissions a page can ask for: none but writing to the clipboard and fullscreen video.
+  // (Camera, microphone, location, notifications from the page, MIDI, USB: always no.)
+  const PERMITTED = new Set(['clipboard-sanitized-write', 'fullscreen']);
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(PERMITTED.has(permission)));
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => PERMITTED.has(permission));
   createWindow();
   if (process.env.VDESK_TEST_PROMPT) void selfTest(process.env.VDESK_TEST_PROMPT);
   else if (process.env.VDESK_SMOKE) void import('./smoke').then((m) => m.smoke(win!, process.env.VDESK_SMOKE!));
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+// Every window (the hidden render ones too): no webviews, no pop-ups.
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-attach-webview', (ev) => ev.preventDefault());
+  wc.setWindowOpenHandler(({ url }) => { const ok = externalUrl(url); if (ok) void shell.openExternal(ok); return { action: 'deny' }; });
+});
 app.on('activate', () => { if (!win) createWindow(); });

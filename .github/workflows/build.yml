@@ -1,8 +1,13 @@
 name: build
 
 # Builds the app for macOS (Apple silicon) and Windows (x64), runs the smoke test
-# (no model, no credits, no keys) on the packaged app, and on a v* tag publishes
-# the installers as a GitHub pre-release.
+# (no model, no credits, no keys) on the packaged app, installs it for real (clean, and
+# over the previous release with its projects), and on a v* tag publishes the installers
+# as a GitHub pre-release.
+#
+# Signing (docs/RELEASE.md): with the certificates in the repo secrets the build is signed
+# (and notarized on macOS) and checked; without them it is unsigned, as up to 0.7.0. Set the
+# repo variable REQUIRE_SIGNED=1 to make a tag fail rather than publish unsigned installers.
 on:
   push:
     branches: [main]
@@ -18,13 +23,11 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            dist: dist:mac:unsigned
             app: release/mac-arm64/VIVID Desk.app/Contents/MacOS/VIVID Desk
             files: |
               release/*.dmg
               release/*.zip
           - os: windows-latest
-            dist: dist:win
             app: release/win-unpacked/VIVID Desk.exe
             files: |
               release/*.exe
@@ -46,7 +49,67 @@ jobs:
           if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode"; fi
           xcrun actool --version
       - run: npm run typecheck
-      - run: npm run ${{ matrix.dist }}
+      - name: Build (signed when the certificates are in the secrets)
+        env:
+          # macOS: Developer ID Application (.p12 in base64) + notarization with an app-specific password.
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Windows: Azure Trusted Signing (service principal in secrets, account details in variables).
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGN_ENDPOINT: ${{ vars.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
+          AZURE_SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
+          AZURE_SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
+          REQUIRE_SIGNED: ${{ vars.REQUIRE_SIGNED }}
+        run: |
+          signed=0
+          if [ "$RUNNER_OS" = macOS ]; then
+            if [ -n "$MAC_CSC_LINK" ] && [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+              CSC_LINK="$MAC_CSC_LINK" CSC_KEY_PASSWORD="$MAC_CSC_KEY_PASSWORD" npm run dist:mac -- --publish never
+              signed=1
+            else
+              npm run dist:mac:unsigned
+            fi
+          else
+            if [ -n "$AZURE_CLIENT_SECRET" ] && [ -n "$AZURE_SIGN_ENDPOINT" ] && [ -n "$AZURE_SIGN_ACCOUNT" ] && [ -n "$AZURE_SIGN_PROFILE" ]; then
+              npm run dist:win -- \
+                -c.win.azureSignOptions.endpoint="$AZURE_SIGN_ENDPOINT" \
+                -c.win.azureSignOptions.codeSigningAccountName="$AZURE_SIGN_ACCOUNT" \
+                -c.win.azureSignOptions.certificateProfileName="$AZURE_SIGN_PROFILE" \
+                -c.win.azureSignOptions.publisherName="${AZURE_SIGN_PUBLISHER:-VIVID}"
+              signed=1
+            else
+              npm run dist:win
+            fi
+          fi
+          echo "SIGNED=$signed" >> "$GITHUB_ENV"
+          echo "signed=$signed" > release/signed-${{ runner.os }}.txt
+          if [ "$signed" = 0 ] && [ "$REQUIRE_SIGNED" = 1 ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::REQUIRE_SIGNED=1 e i certificati non sono nei secrets: non pubblico installer non firmati"; exit 1
+          fi
+          [ "$signed" = 1 ] || echo "::warning::Build non firmata (mancano i certificati nei secrets, vedi docs/RELEASE.md)"
+      - name: Check the signature (macOS)
+        if: runner.os == 'macOS' && env.SIGNED == '1'
+        run: |
+          app="release/mac-arm64/VIVID Desk.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl -a -vvv -t exec "$app" 2>&1 | tee /dev/stderr | grep -q "source=Notarized Developer ID"
+          xcrun stapler validate "$app"
+          for d in release/*.dmg; do xcrun stapler validate "$d" || true; done
+      - name: Check the signature (Windows)
+        if: runner.os == 'Windows' && env.SIGNED == '1'
+        shell: pwsh
+        run: |
+          foreach ($f in @('release/win-unpacked/VIVID Desk.exe') + (Get-ChildItem release/*.exe).FullName) {
+            $s = Get-AuthenticodeSignature $f
+            Write-Host "$f : $($s.Status) $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne 'Valid') { throw "firma non valida: $f" }
+          }
       - name: macOS icon is the Icon Composer one
         if: runner.os == 'macOS'
         run: |
@@ -57,6 +120,7 @@ jobs:
         env:
           VDESK_SMOKE: ${{ runner.temp }}/smoke-${{ matrix.os }}.png
           VDESK_PROJECTS_DIR: ${{ runner.temp }}/projects
+          VDESK_USER_DATA: ${{ runner.temp }}/userdata
         run: |
           "${{ matrix.app }}"
           code=$?
@@ -67,16 +131,118 @@ jobs:
         if: always()
         with:
           name: smoke-${{ matrix.os }}
-          path: ${{ runner.temp }}/smoke-${{ matrix.os }}.png*
+          path: ${{ runner.temp }}/smoke-${{ matrix.os }}*.png*
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: app-${{ matrix.os }}
-          path: ${{ matrix.files }}
+          path: |
+            ${{ matrix.files }}
+            release/signed-*.txt
+
+  # The installers as a user gets them: a clean install, then an upgrade over the previous
+  # release that has already made projects and settings. Same smoke test, from the installed app.
+  install:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-${{ matrix.os }}
+          path: new
+      - name: Previous release (the last v* tag before this build)
+        run: |
+          prev=$(gh release list -R "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft --jq '[.[] | select(.isDraft | not) | .tagName] | .[]' \
+            | grep -v "^${GITHUB_REF_NAME}$" | head -1)
+          echo "PREV=$prev" >> "$GITHUB_ENV"
+          mkdir -p old
+          if [ -n "$prev" ]; then
+            if [ "$RUNNER_OS" = macOS ]; then gh release download "$prev" -R "$GITHUB_REPOSITORY" -p '*.zip' -D old; else gh release download "$prev" -R "$GITHUB_REPOSITORY" -p '*.exe' -D old; fi
+          fi
+          ls -la old new
+      # Installed paths: macOS /Applications (as from the dmg), Windows the NSIS per-user folder.
+      - name: Clean install
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            mnt=$(hdiutil attach -nobrowse -readonly new/*.dmg | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+            rm -rf "/Applications/VIVID Desk.app"; cp -R "$mnt/VIVID Desk.app" /Applications/
+            hdiutil detach "$mnt"
+            echo "APP=/Applications/VIVID Desk.app/Contents/MacOS/VIVID Desk" >> "$GITHUB_ENV"
+          else
+            ./new/*.exe //S
+            sleep 5
+            exe="$LOCALAPPDATA/Programs/vivid-desk/VIVID Desk.exe"
+            test -f "$exe" || { ls "$LOCALAPPDATA/Programs"; exit 1; }
+            echo "APP=$exe" >> "$GITHUB_ENV"
+          fi
+      - name: Smoke test, clean install
+        env:
+          VDESK_SMOKE: ${{ runner.temp }}/install-clean-${{ matrix.os }}.png
+          VDESK_PROJECTS_DIR: ${{ runner.temp }}/clean-projects
+        run: |
+          "$APP"; code=$?
+          cat "$VDESK_SMOKE.json" | grep -E '"step"|"ok": false' -A1 | grep -B1 '"ok": false' || true
+          exit $code
+        timeout-minutes: 6
+      - name: Remove it again
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then rm -rf "/Applications/VIVID Desk.app" "$HOME/Library/Application Support/VIVID Desk"
+          else "$LOCALAPPDATA/Programs/vivid-desk/Uninstall VIVID Desk.exe" //S; sleep 5; rm -rf "$APPDATA/VIVID Desk"; fi
+      - name: Previous release, used (makes projects and settings)
+        if: env.PREV != ''
+        env:
+          VDESK_SMOKE: ${{ runner.temp }}/install-old-${{ matrix.os }}.png
+          VDESK_PROJECTS_DIR: ${{ runner.temp }}/upgrade-projects
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            ditto -x -k old/*.zip /Applications/
+            "/Applications/VIVID Desk.app/Contents/MacOS/VIVID Desk" || echo "lo smoke test di $PREV non è passato: conta solo che abbia lasciato i progetti"
+          else
+            ./old/*.exe //S; sleep 5
+            "$LOCALAPPDATA/Programs/vivid-desk/VIVID Desk.exe" || echo "lo smoke test di $PREV non è passato: conta solo che abbia lasciato i progetti"
+          fi
+          ls "$VDESK_PROJECTS_DIR"
+        timeout-minutes: 6
+      - name: Upgrade over it
+        if: env.PREV != ''
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            mnt=$(hdiutil attach -nobrowse -readonly new/*.dmg | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)
+            rm -rf "/Applications/VIVID Desk.app"; cp -R "$mnt/VIVID Desk.app" /Applications/; hdiutil detach "$mnt"
+          else
+            ./new/*.exe //S; sleep 5
+          fi
+      - name: Smoke test after the upgrade (the old projects must open)
+        if: env.PREV != ''
+        env:
+          VDESK_SMOKE: ${{ runner.temp }}/install-upgrade-${{ matrix.os }}.png
+          VDESK_PROJECTS_DIR: ${{ runner.temp }}/upgrade-projects
+          VDESK_SMOKE_UPGRADE: '1'
+        run: |
+          "$APP"; code=$?
+          grep -A3 '"existing projects"' "$VDESK_SMOKE.json" || true
+          grep -B1 '"ok": false' "$VDESK_SMOKE.json" || true
+          exit $code
+        timeout-minutes: 6
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: install-${{ matrix.os }}
+          path: ${{ runner.temp }}/install-*.png*
+          if-no-files-found: ignore
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, install]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,6 +256,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
+          # Say in the notes whether each platform is signed.
+          note=""
+          for f in dist/signed-*.txt; do os=$(basename "$f" .txt | sed 's/signed-//'); grep -q "signed=1" "$f" && note="$note- $os: firmata\n" || note="$note- $os: NON firmata (al primo avvio: tasto destro → Apri su macOS, \"Ulteriori informazioni → Esegui comunque\" su Windows)\n"; done
+          rm -f dist/signed-*.txt
+          printf "%b" "$note" > notes.md
           gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             && gh release upload "$GITHUB_REF_NAME" dist/* --clobber -R "$GITHUB_REPOSITORY" \
-            || gh release create "$GITHUB_REF_NAME" dist/* --prerelease --generate-notes -R "$GITHUB_REPOSITORY"
+            || gh release create "$GITHUB_REF_NAME" dist/* --prerelease --generate-notes --notes-file notes.md -R "$GITHUB_REPOSITORY"

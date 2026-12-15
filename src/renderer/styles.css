@@ -421,3 +421,6 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .ts-drop { outline: 2px dashed var(--rose); outline-offset: -10px; }
 .ts-drop-hint { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 8px 14px; border-radius: 999px; background: rgba(0, 0, 0, .7); font: 600 12px/1 var(--headline); pointer-events: none; }
 .ts-picker { position: absolute; inset: 0; z-index: 4; display: flex; background: rgba(2, 3, 3, .96); animation: rise .25s var(--ease) both; }
+
+/* 0.7.0: keys kept for the session only (no system encryption on this computer). */
+.key-session { margin: 0 0 12px; padding: 8px 10px; border-radius: 8px; background: rgba(240, 180, 60, 0.12); color: #f3cf8a; font-size: 12px; line-height: 1.45; }

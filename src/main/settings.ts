@@ -24,6 +24,13 @@ export interface Settings {
   advisor: string;
   /** Credits one turn may spend (models + generations) before it asks to go on; 0 = no cap. */
   turnCreditCap: number;
+  /**
+   * 'encrypted': keys saved with the system keychain (safeStorage). 'session': this computer cannot
+   * encrypt them, so a key typed in stays in memory until Desk closes and is never written to disk.
+   */
+  keyStorage: 'encrypted' | 'session';
+  /** Something the settings must say about the keys (a plain-text key found on disk and removed). */
+  keyNotice?: string;
 }
 interface Stored {
   vividKeyEnc?: string; anthropicKeyEnc?: string; apiUrl?: string; projectsDir?: string;
@@ -78,17 +85,65 @@ const file = () => join(app.getPath('userData'), 'settings.json');
 function readStored(): Stored { try { return JSON.parse(readFileSync(file(), 'utf8')) as Stored; } catch { return {}; } }
 function writeStored(s: Stored) { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(file(), JSON.stringify(s, null, 2)); }
 
-const enc = (v: string) => (safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(v) : Buffer.from(v)).toString('base64');
-const dec = (v?: string) => {
+/**
+ * Keys on disk only encrypted by the system (Keychain on macOS, DPAPI on Windows). Up to 0.6.6, when
+ * encryption was unavailable the key went to settings.json as plain Base64 and the next read tried
+ * to decrypt it and lost it. Now such a key is kept for the session only. On Linux the
+ * 'basic_text' backend is a fixed password, not real protection: treated as unavailable.
+ * VDESK_TEST_NO_ENCRYPTION=1 simulates a computer without it (smoke test).
+ */
+export function canEncrypt(): boolean {
+  if (process.env.VDESK_TEST_NO_ENCRYPTION === '1') return false;
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend?.() === 'basic_text') return false;
+  return true;
+}
+const enc = (v: string) => safeStorage.encryptString(v).toString('base64');
+type KeyKind = 'vivid' | 'anthropic';
+const FIELD: Record<KeyKind, 'vividKeyEnc' | 'anthropicKeyEnc'> = { vivid: 'vividKeyEnc', anthropic: 'anthropicKeyEnc' };
+/** Keys of this session that could not be saved encrypted. */
+const sessionKeys: Partial<Record<KeyKind, string>> = {};
+let keyNotice: string | undefined;
+/** A value 0.6.6 and earlier wrote without encryption: Base64 of the key itself. */
+function legacyPlain(v: string): string | undefined {
+  const t = Buffer.from(v, 'base64').toString('utf8');
+  return /^[\x21-\x7e]{16,400}$/.test(t) && Buffer.from(t, 'utf8').toString('base64') === v ? t : undefined;
+}
+function storedKey(kind: KeyKind): string | undefined {
+  if (sessionKeys[kind]) return sessionKeys[kind];
+  const s = readStored();
+  const v = s[FIELD[kind]];
   if (!v) return undefined;
-  try { return safeStorage.decryptString(Buffer.from(v, 'base64')); } catch { return undefined; }
-};
+  if (canEncrypt()) {
+    try { return safeStorage.decryptString(Buffer.from(v, 'base64')); } catch { /* maybe plain, below */ }
+  }
+  const plain = legacyPlain(v);
+  if (!plain) return undefined;
+  // Found in plain text: encrypt it now if possible, otherwise take it off the disk and keep it for this session.
+  if (canEncrypt()) s[FIELD[kind]] = enc(plain);
+  else {
+    delete s[FIELD[kind]];
+    sessionKeys[kind] = plain;
+    keyNotice = 'Questo computer non può cifrare le key: quella salvata in chiaro è stata tolta dal disco. Vale finché Desk resta aperto; alla prossima apertura va reinserita.';
+  }
+  writeStored(s);
+  return plain;
+}
+function putKey(s: Stored, kind: KeyKind, value: string) {
+  delete sessionKeys[kind];
+  if (value === '') { delete s[FIELD[kind]]; return; }
+  if (canEncrypt()) s[FIELD[kind]] = enc(value.trim());
+  else { delete s[FIELD[kind]]; sessionKeys[kind] = value.trim(); }
+}
 
+let migrated = false;
 export function getSettings(): Settings {
+  // Once per run: a key 0.6.6 left in plain text is encrypted now, or moved to this session (keyNotice).
+  if (!migrated) { migrated = true; storedKey('vivid'); storedKey('anthropic'); }
   const s = readStored();
   const projectsDir = process.env.VDESK_PROJECTS_DIR ?? s.projectsDir ?? join(app.getPath('documents'), 'VIVID Desk');
   if (!existsSync(projectsDir)) mkdirSync(projectsDir, { recursive: true });
-  const vividKeySource = s.vividKeyEnc ? 'settings' : process.env.VIVID_API_KEY ? 'env' : 'none';
+  const vividKeySource = s.vividKeyEnc || sessionKeys.vivid ? 'settings' : process.env.VIVID_API_KEY ? 'env' : 'none';
   return {
     apiUrl: process.env.VDESK_API_URL ?? s.apiUrl ?? 'https://vivid-api.vividoai.workers.dev',
     projectsDir,
@@ -96,16 +151,18 @@ export function getSettings(): Settings {
     effort: s.effort ?? 'high',
     confirmSpend: s.confirmSpend ?? true,
     hasVividKey: vividKeySource !== 'none',
-    hasAnthropicKey: !!s.anthropicKeyEnc,
+    hasAnthropicKey: !!(s.anthropicKeyEnc || sessionKeys.anthropic),
     claudeLogin: process.env.VDESK_CLAUDE_LOGIN === '1',
     vividKeySource,
     advisor: process.env.VDESK_ADVISOR ?? s.advisor ?? DEFAULT_ADVISOR,
     turnCreditCap: process.env.VDESK_TURN_CAP ? Number(process.env.VDESK_TURN_CAP) : s.turnCreditCap ?? DEFAULT_TURN_CAP,
+    keyStorage: canEncrypt() ? 'encrypted' : 'session',
+    ...(keyNotice && { keyNotice }),
   };
 }
 
-export const getVividKey = () => dec(readStored().vividKeyEnc) ?? process.env.VIVID_API_KEY;
-export const getAnthropicKey = () => dec(readStored().anthropicKeyEnc);
+export const getVividKey = () => storedKey('vivid') ?? process.env.VIVID_API_KEY;
+export const getAnthropicKey = () => storedKey('anthropic');
 
 export const getLinked = (): Record<string, string> => readStored().linked ?? {};
 export function setLinked(slug: string, dir: string | null) {
@@ -121,8 +178,8 @@ export interface SettingsPatch {
 }
 export function setSettings(p: SettingsPatch): Settings {
   const s = readStored();
-  if (p.vividKey !== undefined) { if (p.vividKey === '') delete s.vividKeyEnc; else s.vividKeyEnc = enc(p.vividKey.trim()); }
-  if (p.anthropicKey !== undefined) { if (p.anthropicKey === '') delete s.anthropicKeyEnc; else s.anthropicKeyEnc = enc(p.anthropicKey.trim()); }
+  if (p.vividKey !== undefined) putKey(s, 'vivid', p.vividKey);
+  if (p.anthropicKey !== undefined) putKey(s, 'anthropic', p.anthropicKey);
   if (p.apiUrl !== undefined) s.apiUrl = p.apiUrl;
   if (p.projectsDir !== undefined) s.projectsDir = p.projectsDir;
   if (p.model !== undefined) s.model = p.model;
@@ -161,3 +218,6 @@ export async function checkKey(kind: 'vivid' | 'anthropic', key: string): Promis
     return { ok: false, error: `Non riesco a verificarla (${e instanceof Error ? e.message : String(e)})` };
   }
 }
+
+/** Smoke test only: forget the session keys and the notice, as at a fresh start. */
+export function resetKeysForTest() { delete sessionKeys.vivid; delete sessionKeys.anthropic; keyNotice = undefined; migrated = false; }

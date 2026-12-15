@@ -45,7 +45,8 @@ const api = {
       ipcRenderer.on('files:changed', l);
       return () => { ipcRenderer.removeListener('files:changed', l); };
     },
-    pathOf: (f: File) => webUtils.getPathForFile(f),
+    /** The path of a file the user dropped; main may read it from now on (a File made in script has no path). */
+    pathOf: (f: File) => { const p = webUtils.getPathForFile(f); if (p) ipcRenderer.sendSync('files:grant', p); return p; },
     clipPaths: () => ipcRenderer.sendSync('files:clipPaths') as string[],
     attachBytes: (slug: string | null, name: string, bytes: Uint8Array) => ipcRenderer.invoke('files:attachBytes', slug, name, bytes) as Promise<string>,
     images: (slug: string) => ipcRenderer.invoke('files:images', slug) as Promise<Array<{ path: string; name: string; rel: string; mtime: number; size: number }>>,
@@ -69,6 +70,8 @@ const api = {
   },
   openUrl: (url: string) => ipcRenderer.invoke('url:open', url),
   platform: process.platform as string,
+  /** True in a sandboxed renderer (0.7.0): the smoke test checks it. */
+  sandboxed: !!(process as unknown as { sandboxed?: boolean }).sandboxed,
   sep: process.platform === 'win32' ? '\\' : '/',
 };
 
