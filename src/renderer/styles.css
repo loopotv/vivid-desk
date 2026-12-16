@@ -143,27 +143,14 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 
 /* Working: a glass bead with iridescent light turning inside on three axes. */
 .thinking { display: flex; align-items: center; gap: 14px; padding: 8px 2px; animation: rise .4s var(--ease) both; }
-.orb { position: relative; width: 38px; height: 38px; flex: none; border-radius: 50%; box-shadow: 0 0 14px rgba(190, 170, 255, .28); }
-/* 0.7.1: only transform and opacity animate. Animated filters (hue-rotate, drop-shadow) on blurred,
-   blended layers in 3D made the compositor allocate memory on every frame: 6 GB in 12 s with the
-   sandbox, renderer crash after a long turn (15/12/2026). Blur and blend are static now. */
-.orb-core { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; background: #0c0b14; isolation: isolate; }
-.orb-core i { position: absolute; inset: -30%; border-radius: 50%; mix-blend-mode: screen; filter: blur(5px); will-change: transform; }
-.orb-core i:nth-child(1) { background: conic-gradient(from 0deg, #9be8ff, #d8b4fe, #ffd1e8, #ffe6b0, #9be8ff); animation: orb-spin 3.1s linear infinite; }
-.orb-core i:nth-child(2) { background: conic-gradient(from 140deg, transparent 0 25%, #ff8fc0 38%, transparent 52% 70%, #7fe3ff 82%, transparent 94%); animation: orb-spin 4.3s linear infinite reverse; }
-.orb-core i:nth-child(3) { inset: 8%; background: radial-gradient(circle at 50% 50%, rgba(255, 255, 255, .9), rgba(216, 180, 254, .35) 32%, transparent 62%); animation: orb-drift 2.6s ease-in-out infinite; }
-.orb-glass { position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
-  background: radial-gradient(circle at 34% 26%, rgba(255, 255, 255, .85), rgba(255, 255, 255, 0) 30%), radial-gradient(circle at 70% 82%, rgba(0, 0, 0, .5), transparent 58%);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), inset 0 -6px 12px rgba(0, 0, 0, .35); }
-.orb::after { content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; box-shadow: 0 0 20px rgba(255, 180, 220, .34); opacity: 0; animation: orb-glow 3.4s ease-in-out infinite; }
-@keyframes orb-spin { to { transform: rotate(360deg); } }
-@keyframes orb-drift { 0%, 100% { transform: translate(-14%, -10%) scale(.9); } 50% { transform: translate(14%, 12%) scale(1.08); } }
-@keyframes orb-glow { 50% { opacity: 1; } }
+.iris-lines { flex: none; display: block; filter: drop-shadow(0 0 6px rgba(190, 170, 255, .25)); }
+/* 0.7.1: only transform and opacity animate in CSS. Animated filters on blurred, blended layers
+   made the compositor allocate memory on every frame: 6 GB in 12 s with the sandbox, renderer
+   crash after a long turn (15/12/2026). The lines are drawn in a canvas; the filter above is static. */
 .thinking-label { font: 600 12.5px/1 var(--headline); letter-spacing: .02em; background: var(--iris); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: iris 4s linear infinite; }
 .thinking-time { color: var(--faint); font-size: 11px; }
 @media (prefers-reduced-motion: reduce) {
-  .orb, .orb::after, .orb-core, .orb-core i, .thinking-label { animation-duration: 0s; animation-iteration-count: 1; }
-  .orb-core i:nth-child(1) { transform: rotate(40deg); }
+  .thinking-label { animation-duration: 0s; animation-iteration-count: 1; }
 }
 
 .composer { flex: none; padding: 12px 28px 20px; max-width: 836px; width: 100%; margin: 0 auto; }
