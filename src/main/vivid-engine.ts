@@ -325,6 +325,10 @@ export interface VividCtx {
   /** Awaited after the budget check, so it can depend on what the check learned (unreadable balance). */
   approval: (tool: string, input: Record<string, unknown>) => string | null | Promise<string | null>;
   ask: (tool: string, input: unknown, reason: string) => Promise<boolean>;
+  /** A refusal in every mode (deleting from the terminal): the model gets the message, nobody is asked. */
+  refuse?: (tool: string, input: Record<string, unknown>) => string | null;
+  /** After approval, before the tool runs: the safety copies of what it may overwrite. */
+  beforeRun?: (tool: string, input: Record<string, unknown>) => void;
   onText: (text: string) => void;
   onToolStart: (id: string, name: string, input: unknown) => void;
   onToolEnd: (id: string, name: string, status: 'done' | 'error' | 'denied', output: string) => void;
@@ -424,12 +428,19 @@ export async function runVividTurn(ctx: VividCtx): Promise<ChatMessage[]> {
         history.push({ role: 'tool', toolCallId: call.id, content: CAP_DENIED });
         continue;
       }
+      const refused = ctx.refuse?.(call.name, args);
+      if (refused) {
+        ctx.onToolEnd(id, call.name, 'denied', refused);
+        history.push({ role: 'tool', toolCallId: call.id, content: refused });
+        continue;
+      }
       const reason = await ctx.approval(call.name, args);
       if (reason && !(await ctx.ask(call.name, args, reason))) {
         ctx.onToolEnd(id, call.name, 'denied', DENIED);
         history.push({ role: 'tool', toolCallId: call.id, content: DENIED });
         continue;
       }
+      ctx.beforeRun?.(call.name, args);
       let out: string; let isError = false;
       if (call.name === 'vivid_guide') {
         const g = readGuide(String(args.topic ?? ''));

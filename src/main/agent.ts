@@ -10,6 +10,7 @@ import { query, type CanUseTool, type McpServerConfig, type SDKMessage } from '@
 import type { ChatItem, Media, Project } from './projects';
 import { jobTotal, projectDir, saveProject } from './projects';
 import { shellRisk } from './shell-risk';
+import { beginTurn, deletesFiles, DELETE_REFUSAL, protect } from './safety';
 import { engineOf, getAnthropicKey, getSettings, getVividKey, VIVID_PREFIX } from './settings';
 import { projectContext, systemPrompt } from './prompt';
 import { extractMedia, jobCredits, resolveKind } from './media';
@@ -62,6 +63,12 @@ function approvalReason(tool: string, input: Record<string, unknown>, dir: strin
   if (FILE_READ.has(name)) return null;
   // Handing work to the executor is free in itself: each of its calls passes through here again.
   if (name === 'Agent') return null;
+  // Trash is recoverable; outside the project it still asks, like any write there.
+  if (name === 'trash_file') {
+    const paths = (Array.isArray(input.paths) ? input.paths : [input.paths]).filter((p): p is string => typeof p === 'string');
+    return paths.every((p) => isInside(dir, resolveIn(dir, p))) ? null : 'Sposta nel Cestino file fuori dalla cartella del progetto';
+  }
+  if (name === 'restore_file') return typeof input.path !== 'string' || isInside(dir, resolveIn(dir, input.path)) ? null : 'Ripristina un file fuori dalla cartella del progetto';
   if (name === 'move_file') {
     return isInside(dir, resolveIn(dir, input.from)) && isInside(dir, resolveIn(dir, input.to)) ? null : 'Sposta file fuori dalla cartella del progetto';
   }
@@ -82,6 +89,11 @@ function approvalReason(tool: string, input: Record<string, unknown>, dir: strin
     return targets.every((t) => isInside(dir, t)) ? null : 'Scrive fuori dalla cartella del progetto';
   }
   return 'deny';
+}
+
+/** Refused in every mode, before any approval: deleting from the terminal (trash_file instead). */
+export function refusal(tool: string, input: Record<string, unknown>, dir: string): string | null {
+  return SHELL.has(bare(tool)) && deletesFiles(String(input.command ?? ''), dir) ? DELETE_REFUSAL : null;
 }
 
 /** vivid-mcp bundled with the app; VDESK_MCP_PATH points to a local checkout (dist/index.js) for development. */
@@ -249,6 +261,8 @@ export async function send(project: Project, text: string, attachments: string[]
     project.sessionId = undefined; project.llmHistory = undefined;
   }
   project.engine = engine;
+  // The safety copies of this turn go in one folder (safety.ts).
+  beginTurn(dir);
   const fresh = engine === 'claude' ? !project.sessionId : !project.llmHistory?.length;
   const prompt = [
     fresh ? projectContext(project.name, dir) : '',
@@ -279,11 +293,13 @@ export async function send(project: Project, text: string, attachments: string[]
   }
 
   const canUseTool: CanUseTool = async (toolName, input) => {
+    const refused = refusal(toolName, input, dir);
+    if (refused) return { behavior: 'deny', message: refused };
     let reason = approvalReason(toolName, input, dir);
     if (reason === 'deny') return { behavior: 'deny', message: 'In VIVID Desk ci sono solo i tool VIVID, i file della cartella e il terminale.' };
     if (spends(toolName) && !(await budget.check())) return { behavior: 'deny', message: `${CAP_DENIED} Chiudi il turno dicendo cosa resta da fare.` };
     if (reason === null && spends(toolName) && budget.blind) reason = BLIND;
-    if (reason === null || (await ask(toolName, input, reason))) return { behavior: 'allow', updatedInput: input };
+    if (reason === null || (await ask(toolName, input, reason))) { protect(toolName, input, dir); return { behavior: 'allow', updatedInput: input }; }
     return { behavior: 'deny', message: "L'utente non ha approvato questa chiamata. Non riprovarla: chiedi cosa cambiare." };
   };
 
@@ -600,6 +616,8 @@ async function runVivid(project: Project, prompt: string, attachments: string[],
       // Runs after the budget check: an unreadable balance makes an automatic spending call ask.
       approval: (tool, input) => { const r = approvalReason(tool, input, c.dir); return r === 'deny' ? 'Tool fuori dall\'elenco' : r === null && spends(tool) && c.budget.blind ? BLIND : r; },
       ask: c.ask,
+      refuse: (tool, input) => refusal(tool, input, c.dir),
+      beforeRun: (tool, input) => { protect(tool, input, c.dir); },
       onText: (text) => c.push({ kind: 'text', id: randomUUID(), text }),
       onToolStart: (id, name, input) => { const it: ToolItem = { kind: 'tool', id, name, input, status: 'running' }; tools.set(id, it); c.push(it); },
       onToolEnd: (id, _name, status, out) => { const it = tools.get(id); if (it) finishTool(project, c.push, c.emit, it, status, out); },

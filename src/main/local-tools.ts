@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { nativeImage } from 'electron';
+import { restoreFile, RESTORE_DESCRIPTION, TRASH_DESCRIPTION, trashFiles } from './safety';
 
 /**
  * File and shell tools for the VIVID engine (the Claude engine uses the Agent
@@ -36,6 +37,16 @@ export const LOCAL_TOOLS: LocalToolDef[] = [
     name: 'move_file',
     description: 'Move or rename a file or folder (e.g. from 05-lavorazione to 06-definitivi when the user approves a version). Missing folders are created; an existing target is never overwritten.',
     parameters: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string', description: 'Target path, or a folder ending with /' } }, required: ['from', 'to'] },
+  },
+  {
+    name: 'trash_file',
+    description: TRASH_DESCRIPTION,
+    parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' } } }, required: ['paths'] },
+  },
+  {
+    name: 'restore_file',
+    description: RESTORE_DESCRIPTION,
+    parameters: { type: 'object', properties: { path: { type: 'string' }, turn: { type: 'string', description: 'A turn from the list, e.g. 2026-12-16_17-20-05-123' } } },
   },
   {
     name: 'list_files',
@@ -213,6 +224,8 @@ export async function runLocalTool(name: string, dir: string, args: Record<strin
       case 'search_files': return searchFiles(dir, args);
       case 'run_command': return await runCommand(dir, args, signal);
       case 'move_file': return moveFile(dir, args);
+      case 'trash_file': return await trashFiles(dir, args.paths);
+      case 'restore_file': return restoreFile(dir, args);
       default: return { text: `Tool sconosciuto: ${name}`, isError: true };
     }
   } catch (e) {

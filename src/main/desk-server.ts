@@ -3,6 +3,7 @@
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { TIMELINE_TOOLS, runTimelineTool } from './timeline-tools';
+import { restoreFile, RESTORE_DESCRIPTION, TRASH_DESCRIPTION, trashFiles } from './safety';
 import { callVividText, type StdioConfig, WAIT_JOBS_DESCRIPTION, waitJobs } from './vivid-engine';
 
 const media = z.array(z.object({ path: z.string(), id: z.string().optional() })).optional()
@@ -31,6 +32,12 @@ export function deskServer(dir: string, signal: AbortSignal, vivid: StdioConfig)
       }, async (a) => {
         try { return { content: [{ type: 'text' as const, text: await waitJobs((t, x) => callVividText(vivid, t, x, signal), a, signal) }] }; }
         catch (e) { return { content: [{ type: 'text' as const, text: e instanceof Error ? e.message : String(e) }], isError: true }; }
+      }),
+      tool('trash_file', TRASH_DESCRIPTION, { paths: z.array(z.string()) }, async (a) => {
+        const r = await trashFiles(dir, a.paths); return { content: [{ type: 'text' as const, text: r.text }], isError: !!r.isError };
+      }),
+      tool('restore_file', RESTORE_DESCRIPTION, { path: z.string().optional(), turn: z.string().optional() }, async (a) => {
+        const r = restoreFile(dir, a); return { content: [{ type: 'text' as const, text: r.text }], isError: !!r.isError };
       }),
       tool('graphic_render', desc('graphic_render'), { composition: z.string(), project: z.string().optional(), startMs: z.number().optional(), trackId: z.string().optional(), output: z.string().optional() }, (a) => run('graphic_render', a)),
     ],

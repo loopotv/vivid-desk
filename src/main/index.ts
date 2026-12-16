@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, protocol, session, shell, ShareMenu } from 'electron';
+import { pruneBackups } from './safety';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, relative, sep } from 'node:path';
@@ -417,6 +418,8 @@ const IMAGE_FILE = /\.(png|jpe?g|webp|gif|avif|heic|heif|bmp|tiff?)$/i;
 /** URL path → file path: "/Users/x/a.png" on macOS, "/C:/x/a.png" → "C:/x/a.png" on Windows. */
 const urlPath = (u: URL) => { const p = decodeURIComponent(u.pathname); return /^\/[A-Za-z]:/.test(p) ? normalize(p.slice(1)) : p; }; // backslashes for Windows' native APIs
 void app.whenReady().then(() => {
+  // Safety copies (safety.ts) older than a week go.
+  try { pruneBackups(); } catch (e) { console.error('[safety] prune', e); }
   // Packaged builds take the icon from build/icon.icns; in development the Dock would show Electron's.
   if (!app.isPackaged && process.platform === 'darwin') app.dock?.setIcon(join(app.getAppPath(), 'build', 'icon.png'));
   protocol.handle('vdesk-file', async (req) => {

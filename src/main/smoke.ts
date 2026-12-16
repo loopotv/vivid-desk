@@ -1,5 +1,5 @@
 import { app, clipboard, nativeImage, type BrowserWindow } from 'electron';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createProject, fixClaudeCosts, listProjects, newSession, openFolder, projectDir, readProject, saveProject, type ChatItem, type Project } from './projects';
 import { applyLayout, moveInto, producesResults, promote } from './layout';
@@ -7,7 +7,7 @@ import { runLocalTool } from './local-tools';
 import { advisorBrief, closeTurn, fitTurn, mcpToolNames, sandboxPathError, sandboxPaths, waitJobs, type ChatMessage, type ChatPart } from './vivid-engine';
 import { systemPrompt } from './prompt';
 import { turnBudget } from './turn-budget';
-import { answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, COMPACT_WINDOW, executorFor, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, turnCost, vividStdio } from './agent';
+import { refusal, answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, COMPACT_WINDOW, executorFor, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, turnCost, vividStdio } from './agent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { canEncrypt, checkKey, getAnthropicKey, getSettings, getVividKey, resetKeysForTest, setSettings } from './settings';
@@ -18,6 +18,7 @@ import { extractMedia, jobCredits, jsonBlocks } from './media';
 import { uniqueMedia } from '../shared/results';
 import { nextVersion } from './timeline-tools';
 import { shellRisk } from './shell-risk';
+import { backupRoot, beginTurn, deletesFiles, DELETE_REFUSAL, protect, pruneBackups, shellTargets } from './safety';
 import { emptyProjectFile, openHeadlessProject } from 'vivid-editor-core';
 import { alphaBackend, probeMedia, renderTimeline, samplePixels } from './render-timeline';
 import { probeGraphicFrame, renderGraphic } from './graphics';
@@ -182,6 +183,54 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const wrongAsk = asks.filter((c) => shellRisk(c, d) === null);
     if (wrongFree.length || wrongAsk.length) throw new Error(`chiedeva: ${wrongFree.join(' | ')} — passava: ${wrongAsk.join(' | ')}`);
     return `${free.length} comandi liberi, ${asks.length} chiedono ancora`;
+  });
+  // 16/12/2026 safety net: no delete from the terminal (Trash instead), a copy before every overwrite.
+  await check('file safety', async () => {
+    const del = ['rm 07-montaggio/tagli/05-render-old.mp4', 'rm -f a.mp4 b.mp4', 'del a.txt', 'Remove-Item .\\a.txt', 'find . -name "*.tmp" -delete',
+      `python3 -c "import os; os.remove('a.mp4')"`, 'ls *.tmp | xargs rm', 'git clean -fd', 'rm *.mp4', 'cd 05-lavorazione && rm a.png', 'unlink a.png',
+      // Never the CommonJS loader call in this file (r-e-q-u-i-r-e and a parenthesis), not even in a comment: electron-vite then injects
+      // a node:module import after the last "import" of the file, which is inside the preview test page below.
+      `node -e "import('node:fs').then((f) => f.rmSync('x', { recursive: true }))"`];
+    const keep = [`rm ${join(tmpdir(), 'vdesk-x.wav')}`, 'rm /tmp/vdesk-y.wav', 'ffmpeg -y -i a.mp4 b.mp4', 'trash a.mp4', 'echo rm', 'grep -ri remove 01-brief', 'cp a.mp4 b.mp4'];
+    const missed = del.filter((c) => !deletesFiles(c, dir)); const wrong = keep.filter((c) => deletesFiles(c, dir));
+    if (missed.length || wrong.length) throw new Error(`passava: ${missed.join(' | ')} — rifiutava: ${wrong.join(' | ')}`);
+    if (refusal('Bash', { command: 'rm a.mp4' }, dir) !== DELETE_REFUSAL || refusal('run_command', { command: 'rm a.mp4' }, dir) !== DELETE_REFUSAL || refusal('Bash', { command: 'ls' }, dir)) throw new Error('refusal');
+    // write_file over an existing file → restore_file puts back the first version of the turn.
+    beginTurn(dir);
+    await tool('write_file', { path: '01-brief/brief-prova.md', content: 'versione 1' });
+    protect('write_file', { path: '01-brief/brief-prova.md' }, dir);
+    await tool('write_file', { path: '01-brief/brief-prova.md', content: 'versione 2' });
+    protect('Edit', { file_path: join(dir, '01-brief/brief-prova.md') }, dir); // same turn: the first copy stays
+    await tool('edit_file', { path: '01-brief/brief-prova.md', old_text: '2', new_text: '3' });
+    // A shell overwrite (redirect) and cp into a folder that holds a file of the same name.
+    writeFileSync(join(dir, 'uscita.txt'), 'vecchia');
+    protect('run_command', { command: 'echo nuova > uscita.txt' }, dir);
+    await tool('run_command', { command: 'echo nuova > uscita.txt' });
+    mkdirSync(join(dir, 'dest'), { recursive: true }); writeFileSync(join(dir, 'dest', 'a.txt'), 'dest vecchio'); writeFileSync(join(dir, 'a.txt'), 'sorgente');
+    const t = shellTargets('cp a.txt dest/', dir);
+    if (!t.outputs.includes(join(dir, 'dest', 'a.txt'))) throw new Error(`cp in cartella: ${JSON.stringify(t)}`);
+    protect('Bash', { command: 'cp a.txt dest/' }, dir);
+    await tool('run_command', { command: 'cp a.txt dest/' });
+    const list = await tool('restore_file', {});
+    for (const f of ['brief-prova.md', 'uscita.txt', 'a.txt']) if (!list.includes(f)) throw new Error(`manca ${f} nell'elenco: ${list}`);
+    await tool('restore_file', { path: '01-brief/brief-prova.md' });
+    await tool('restore_file', { path: 'uscita.txt' });
+    await tool('restore_file', { path: 'dest/a.txt' });
+    const got = [readFileSync(join(dir, '01-brief/brief-prova.md'), 'utf8'), readFileSync(join(dir, 'uscita.txt'), 'utf8').trim(), readFileSync(join(dir, 'dest', 'a.txt'), 'utf8')];
+    if (got.join('|') !== 'versione 1|vecchia|dest vecchio') throw new Error(`ripristino: ${got.join(' | ')}`);
+    if (!(await tool('restore_file', {})).includes('.prima-del-ripristino')) throw new Error('la versione sostituita non è stata tenuta');
+    if (existsSync(join(dir, '.vivid-desk-backup')) || !backupRoot().startsWith(app.getPath('userData'))) throw new Error('copie dentro il progetto');
+    // trash_file: the file goes to the Trash, the project folder itself never.
+    writeFileSync(join(dir, 'da-cestinare.txt'), 'x');
+    await tool('trash_file', { paths: ['da-cestinare.txt'] });
+    if (existsSync(join(dir, 'da-cestinare.txt'))) throw new Error('trash_file non ha spostato il file');
+    const root = await runLocalTool('trash_file', dir, { paths: ['.'] }, signal);
+    if (!root.isError || !existsSync(dir)) throw new Error('trash_file ha accettato la cartella del progetto');
+    // Copies older than a week go at start.
+    const old = join(backupRoot(), 'vecchio-00000000', '2026-01-01_00-00-00-000'); mkdirSync(old, { recursive: true }); writeFileSync(join(old, 'index.json'), '[]');
+    const past = (Date.now() - 8 * 86_400_000) / 1000; utimesSync(old, past, past);
+    if (pruneBackups() < 1 || existsSync(old)) throw new Error('copie vecchie non tolte');
+    return `${del.length} cancellazioni rifiutate, ${keep.length} comandi liberi, 3 ripristini, Cestino ok`;
   });
   // vivid_wait_jobs polls the status tools itself and answers once, when every job is done.
   await check('wait jobs', async () => {
