@@ -1,6 +1,6 @@
 import { app, clipboard, nativeImage, type BrowserWindow } from 'electron';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { createProject, fixClaudeCosts, listProjects, newSession, openFolder, projectDir, readProject, saveProject, type ChatItem, type Project } from './projects';
 import { applyLayout, moveInto, producesResults, promote } from './layout';
 import { runLocalTool } from './local-tools';
@@ -219,7 +219,7 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const got = [readFileSync(join(dir, '01-brief/brief-prova.md'), 'utf8'), readFileSync(join(dir, 'uscita.txt'), 'utf8').trim(), readFileSync(join(dir, 'dest', 'a.txt'), 'utf8')];
     if (got.join('|') !== 'versione 1|vecchia|dest vecchio') throw new Error(`ripristino: ${got.join(' | ')}`);
     if (!(await tool('restore_file', {})).includes('.prima-del-ripristino')) throw new Error('la versione sostituita non è stata tenuta');
-    if (existsSync(join(dir, '.vivid-desk-backup')) || !backupRoot().startsWith(app.getPath('userData'))) throw new Error('copie dentro il progetto');
+    if (existsSync(join(dir, '.vivid-desk-backup')) || relative(resolve(app.getPath('userData')), resolve(backupRoot())).startsWith('..')) throw new Error('copie dentro il progetto');
     // trash_file: the file goes to the Trash, the project folder itself never.
     writeFileSync(join(dir, 'da-cestinare.txt'), 'x');
     await tool('trash_file', { paths: ['da-cestinare.txt'] });
