@@ -883,22 +883,24 @@ parent.postMessage({ vdeskPreview: out }, '*');
       resetKeysForTest();
     }
   });
-  // 0.7.1: the "thinking" orb animated filters in 3D and the compositor grew by ~6 GB in 12 s (sandbox) until the renderer died.
+  // 0.7.1: the "thinking" orb (now lines, 0.7.4) animated filters in 3D and the compositor grew by ~6 GB in 12 s (sandbox) until the renderer died.
   await check('thinking memory', async () => {
     const pid = win.webContents.getOSProcessId();
     const ws = () => Math.round((app.getAppMetrics().find((m) => m.pid === pid)?.memory.workingSetSize ?? 0) / 1024);
     const before = ws();
     win.webContents.send('agent:event', { type: 'busy', slug: p.slug, busy: true });
     await new Promise((r) => setTimeout(r, 1500));
-    const shown = await win.webContents.executeJavaScript(`!!document.querySelector('.orb')`) as boolean;
+    // 0.7.4: the orb became a canvas of iridescent lines. Shown = the canvas is there and has lit pixels.
+    const lit = await win.webContents.executeJavaScript(`(() => { const c = document.querySelector('.iris-lines'); if (!c) return -1; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 40) n++; return n; })()`) as number;
+    const shown = lit > 0;
     const box = JSON.parse(await win.webContents.executeJavaScript(`JSON.stringify(document.querySelector('.thinking')?.getBoundingClientRect() ?? null)`) as string) as { x: number; y: number; width: number; height: number } | null;
     if (box) writeFileSync(shot.replace(/\.png$/, '-thinking.png'), (await win.webContents.capturePage({ x: Math.max(0, Math.floor(box.x) - 8), y: Math.max(0, Math.floor(box.y) - 8), width: Math.ceil(box.width) + 16, height: Math.ceil(box.height) + 16 })).resize({ width: (Math.ceil(box.width) + 16) * 3 }).toPNG());
     let peak = before;
     for (let i = 0; i < 12; i++) { await new Promise((r) => setTimeout(r, 2000)); peak = Math.max(peak, ws()); }
     win.webContents.send('agent:event', { type: 'busy', slug: p.slug, busy: false });
-    if (!shown) throw new Error('la sfera non è comparsa');
+    if (!shown) throw new Error(lit < 0 ? 'le linee non sono comparse' : 'il canvas delle linee è vuoto');
     if (peak - before > 200) throw new Error(`memoria della finestra da ${before} a ${peak} MB in 25 s di "al lavoro"`);
-    return `sfera per 25 s: da ${before} a ${peak} MB`;
+    return `linee per 25 s (${lit} pixel accesi): da ${before} a ${peak} MB`;
   });
   // 0.7.1: a dead renderer is logged and the window comes back with a notice, instead of staying blank.
   await check('renderer crash recovery', async () => {
