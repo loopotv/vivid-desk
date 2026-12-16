@@ -398,7 +398,12 @@ export async function send(project: Project, text: string, attachments: string[]
         if (process.env.VDESK_TEST_PROMPT) console.log('usage', JSON.stringify({ usage: m.usage, modelUsage: (m as { modelUsage?: unknown }).modelUsage }));
         const turnUsd = turnCost(project, m.session_id, m.total_cost_usd ?? 0);
         project.costUsd += turnUsd;
-        push({ kind: 'turn', id: randomUUID(), costUsd: turnUsd, durationMs: m.duration_ms ?? 0, model: settings.model });
+        // Every model the turn really used (the director, the executor, Haiku for small chores):
+        // modelUsage keys carry ids like claude-sonnet-5-5-20261101 or claude-fable-5-2[1m].
+        const used = Object.keys((m as { modelUsage?: Record<string, unknown> }).modelUsage ?? {})
+          .map((id) => id.replace(/\[.*\]$/, '').replace(/-\d{8}$/, ''));
+        const models = [settings.model, ...used].filter((id, i, a) => a.indexOf(id) === i);
+        push({ kind: 'turn', id: randomUUID(), costUsd: turnUsd, durationMs: m.duration_ms ?? 0, model: settings.model, ...(models.length > 1 ? { models } : {}) });
         emit({ type: 'cost', slug, costUsd: project.costUsd, credits: project.credits ?? 0, jobCredits: jobTotal(project) });
       }
     }

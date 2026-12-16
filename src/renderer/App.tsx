@@ -291,7 +291,7 @@ function Item({ item, onOpen, onRetry }: { item: ChatItem; onOpen: (m: Media) =>
     case 'error':
       return <div className="msg-error">{item.text}</div>;
     case 'turn':
-      return <div className="turn-sep"><span>{item.credits !== undefined ? `${item.credits.toLocaleString('it-IT')} crediti` : `$${item.costUsd.toFixed(3)}`} · {(item.durationMs / 1000).toFixed(0)} s{item.model ? ` · ${modelName(item.model)}` : ''}</span></div>;
+      return <div className="turn-sep"><span>{turnLine(item)}</span></div>;
   }
 }
 
@@ -321,7 +321,19 @@ function compareRequest(a: Media, b: Media): string {
 }
 
 let MODEL_NAMES: Record<string, string> = {};
-const modelName = (id: string) => MODEL_NAMES[id] ?? id.replace(/^vivid:/, '');
+const modelName = (id: string) => MODEL_NAMES[id]
+  // Models outside the menu (Haiku, used by the SDK for small chores): claude-haiku-5-5 → Haiku 5.5.
+  ?? id.replace(/^claude-([a-z]+)-(\d+)-(\d+)$/, (_, n: string, a: string, b: string) => `${n[0].toUpperCase()}${n.slice(1)} ${a}.${b}`).replace(/^vivid:/, '');
+
+/** 1,44 $ · 11 min 52 s · Fable 5.2 + Sonnet 5.5 */
+function turnLine(t: { costUsd: number; durationMs: number; credits?: number; model?: string; models?: string[] }): string {
+  const it = (n: number, d: number) => n.toLocaleString('it-IT', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const cost = t.credits !== undefined ? `${it(t.credits, 2)} crediti` : `${it(t.costUsd, t.costUsd < 0.1 ? 3 : 2)} $`;
+  const s = Math.round(t.durationMs / 1000);
+  const time = s >= 60 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}` : `${s} s`;
+  const models = (t.models ?? (t.model ? [t.model] : [])).map(modelName).join(' + ');
+  return [cost, time, models].filter(Boolean).join(' · ');
+}
 
 function ModelSelect({ models, value, onChange, className }: { models: ModelOption[]; value: string; onChange: (id: string) => void; className?: string }) {
   const claude = models.filter((m) => m.engine === 'claude');

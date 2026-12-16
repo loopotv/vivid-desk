@@ -11,7 +11,7 @@ export type ChatItem =
   | { kind: 'text'; id: string; text: string }
   | { kind: 'tool'; id: string; name: string; input: unknown; status: 'running' | 'waiting' | 'done' | 'error' | 'denied'; output?: string; media?: Media[] }
   | { kind: 'error'; id: string; text: string }
-  | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string };
+  | { kind: 'turn'; id: string; costUsd: number; durationMs: number; credits?: number; model?: string; models?: string[] };
 
 export interface Media {
   url: string; kind: 'image' | 'video' | 'audio' | 'file'; assetId?: string; path?: string; tool?: string;
