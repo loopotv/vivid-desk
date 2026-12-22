@@ -10,7 +10,7 @@ import { turnBudget } from './turn-budget';
 import { refusal, answerPermission, approvePendingSpend, BLIND_REASON, downloadResults, COMPACT_WINDOW, executorFor, holdApprovalForTest, markInterrupted, pendingPermissions, retryDownload, SPEND_REASON, turnCost, vividStdio } from './agent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { canEncrypt, checkKey, getAnthropicKey, getSettings, getVividKey, resetKeysForTest, setSettings } from './settings';
+import { canEncrypt, checkKey, DEFAULT_ADVISOR, DEFAULT_VIVID_MODEL, getAnthropicKey, getSettings, getVividKey, resetKeysForTest, servedModel, setSettings } from './settings';
 import { allowed, externalUrl, grant, runsCode } from './access';
 import { PREVIEW_SANDBOX } from '../shared/csp';
 import { homedir, tmpdir } from 'node:os';
@@ -153,7 +153,7 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const bad = pairs.filter(([m, e, want]) => executorFor(m, e) !== want);
     const on = systemPrompt('claude', false, true), off = systemPrompt('claude');
     if (bad.length || !on.includes('"esecutore"') || off.includes('"esecutore"') || !off.includes('mcp__desk__vivid_wait_jobs') || off.includes('poll vivid_job_status (or the matching')) throw new Error(JSON.stringify(bad));
-    if (getSettings().executor !== 'claude-sonnet-5-5') throw new Error(`predefinito ${getSettings().executor}`);
+    if (getSettings().executor !== 'claude-sonnet-5-6') throw new Error(`predefinito ${getSettings().executor}`);
     if (COMPACT_WINDOW !== 160_000) throw new Error(`riassunto a ${COMPACT_WINDOW}`);
     return 'Fable/Opus dirigono, Sonnet/Haiku eseguono; attesa job in un passo';
   });
@@ -264,6 +264,18 @@ export async function smoke(win: BrowserWindow, shot: string) {
     if (imgs.join('') !== 'BC' || !text.endsWith('quale scatto?') || text.length > 62_000 || !text.includes('read_file')) throw new Error(`imgs=${imgs} len=${text.length}`);
     if (!systemPrompt('vivid', true).includes('vivid_ask_advisor') || systemPrompt('vivid', false).includes('vivid_ask_advisor')) throw new Error('prompt');
     return `${text.length} caratteri + ${imgs.length} foto`;
+  });
+  // A model VIVID switched off is answered by the base one: the app must pick a served one itself.
+  await check('retired models', () => {
+    const cat = ['vivid:deepseek-v4.1-flash', 'vivid:gemini-3.8-flash-vertex', 'vivid:inkling-2-small'];
+    const cases: Array<[string, string, string[], string]> = [
+      ['vivid:claude-opus-5.5', DEFAULT_ADVISOR, cat, DEFAULT_ADVISOR], ['vivid:gpt-5.6-luna', DEFAULT_VIVID_MODEL, [], DEFAULT_VIVID_MODEL],
+      ['vivid:grok-4.6', DEFAULT_VIVID_MODEL, cat, DEFAULT_VIVID_MODEL], ['vivid:grok-4.6', DEFAULT_VIVID_MODEL, [], 'vivid:grok-4.6'],
+      ['vivid:inkling-2-small', DEFAULT_VIVID_MODEL, cat, 'vivid:inkling-2-small'], ['claude-opus-5-5', DEFAULT_VIVID_MODEL, cat, 'claude-opus-5-5'], ['', DEFAULT_ADVISOR, cat, ''],
+    ];
+    const bad = cases.filter(([id, d, c, want]) => servedModel(id, d, c) !== want);
+    if (bad.length || new Set<string>([DEFAULT_ADVISOR, DEFAULT_VIVID_MODEL]).size < 2) throw new Error(JSON.stringify(bad));
+    return `${DEFAULT_VIVID_MODEL} lavora, ${DEFAULT_ADVISOR} consiglia`;
   });
   // Credit cap: asks once past the cap; yes grants another cap, no stops without asking again.
   await check('turn-budget', async () => {

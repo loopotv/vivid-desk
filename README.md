@@ -16,10 +16,10 @@ It works like a coding agent in an editor, except that the tools make content in
 
 | Engine | Models | How it is paid |
 |---|---|---|
-| **VIVID** (default) | GPT-5.6, Grok, Gemini, Kimi and others served by VIVID | VIVID credits, per token |
+| **VIVID** (default) | DeepSeek, Gemini, Inkling and others served by VIVID | VIVID credits, per token |
 | **Claude** | Opus, Sonnet, Haiku, Fable via the Claude Agent SDK | Your Anthropic API key |
 
-On the VIVID engine a cheap model does the work and asks a stronger one only for decisions: with **Consulente** (Settings, default Opus 5.5) the working model consults it before creative or costly choices and after repeated failures. Waiting for jobs costs nothing, and Claude models on VIVID reuse the prompt cache between steps.
+On the VIVID engine a cheap model does the work and asks a second one only for decisions: with **Consulente** (Settings, default Gemini 3.8 Flash) the working model consults it before creative or costly choices and after repeated failures. Waiting for jobs costs nothing.
 
 Every turn has a **credit cap** (Settings, default 20 credits): model steps and generations count together, on both engines, and past the cap the app asks before going on, automatic mode included. Yes grants another 20; no stops the turn, and "continua" picks it up.
 

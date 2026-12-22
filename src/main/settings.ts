@@ -41,13 +41,13 @@ interface Stored {
   linked?: Record<string, string>;
 }
 
-export const DEFAULT_MODEL = 'claude-opus-5-5';
+export const DEFAULT_MODEL = 'claude-opus-5-6';
 /** Without an Anthropic key the app starts on a VIVID model billed in credits. */
-export const DEFAULT_VIVID_MODEL = 'vivid:gpt-5.6-luna';
-/** A cheap VIVID model works, Opus decides when asked (06/12/2026). */
-export const DEFAULT_ADVISOR = 'vivid:claude-opus-5.5';
+export const DEFAULT_VIVID_MODEL = 'vivid:deepseek-v4.1-flash';
+/** A cheap VIVID model works, a second one decides when asked (22/12/2026: only DPA providers are left on VIVID). */
+export const DEFAULT_ADVISOR = 'vivid:gemini-3.8-flash-vertex';
 /** Claude engine: the chosen model directs, Sonnet does the routine steps (15/12/2026). */
-export const DEFAULT_EXECUTOR = 'claude-sonnet-5-5';
+export const DEFAULT_EXECUTOR = 'claude-sonnet-5-6';
 /** Per-turn credit cap: a session with the Opus advisor costs ~6, Opus alone ~30 (06/12/2026). */
 export const DEFAULT_TURN_CAP = 20;
 export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
@@ -63,6 +63,20 @@ export const CLAUDE_MODELS: ModelOption[] = [
 /** Models served by VIVID's /api/ai/chat, billed in credits: ids are `vivid:<slug>`. */
 export const VIVID_PREFIX = 'vivid:';
 export const engineOf = (model: string): 'claude' | 'vivid' => (model.startsWith(VIVID_PREFIX) ? 'vivid' : 'claude');
+
+/** The defaults up to 0.7.5: VIVID switched them off, so they are replaced even before the catalogue is read. */
+const RETIRED = new Set(['vivid:gpt-5.6-luna', 'vivid:claude-opus-5.5']);
+/**
+ * VIVID answers a switched-off model with its base one, without saying so: a saved advisor would then
+ * be the working model asking itself. A saved VIVID model that is not in the catalogue becomes the
+ * default; with no catalogue (no key, offline) the choice is left alone. settings.json is not touched.
+ */
+export function servedModel(id: string, fallback: string, catalogue: string[]): string {
+  if (!id.startsWith(VIVID_PREFIX)) return id;
+  if (catalogue.length ? catalogue.includes(id) : !RETIRED.has(id)) return id;
+  return fallback;
+}
+const served = (id: string, fallback: string) => servedModel(id, fallback, (vividModels?.list ?? []).map((m) => m.id));
 
 let vividModels: { at: number; list: ModelOption[] } | null = null;
 export async function listModels(): Promise<ModelOption[]> {
@@ -83,7 +97,7 @@ export async function listModels(): Promise<ModelOption[]> {
     if (!list.length) vividModels.at = 0;
   }
   // No key yet (or offline): still show the default VIVID model, so the picker matches the setting.
-  const vivid = vividModels.list.length ? vividModels.list : [{ id: DEFAULT_VIVID_MODEL, label: 'GPT-5.6 Luna', engine: 'vivid' as const }];
+  const vivid = vividModels.list.length ? vividModels.list : [{ id: DEFAULT_VIVID_MODEL, label: 'DeepSeek V4.1 Flash', engine: 'vivid' as const }];
   return [...CLAUDE_MODELS, ...vivid];
 }
 
@@ -153,14 +167,14 @@ export function getSettings(): Settings {
   return {
     apiUrl: process.env.VDESK_API_URL ?? s.apiUrl ?? 'https://vivid-api.vividoai.workers.dev',
     projectsDir,
-    model: process.env.VDESK_MODEL ?? s.model ?? (process.env.VDESK_CLAUDE_LOGIN === '1' || s.anthropicKeyEnc ? DEFAULT_MODEL : DEFAULT_VIVID_MODEL),
+    model: process.env.VDESK_MODEL ?? (s.model && served(s.model, DEFAULT_VIVID_MODEL)) ?? (process.env.VDESK_CLAUDE_LOGIN === '1' || s.anthropicKeyEnc ? DEFAULT_MODEL : DEFAULT_VIVID_MODEL),
     effort: s.effort ?? 'high',
     confirmSpend: s.confirmSpend ?? true,
     hasVividKey: vividKeySource !== 'none',
     hasAnthropicKey: !!(s.anthropicKeyEnc || sessionKeys.anthropic),
     claudeLogin: process.env.VDESK_CLAUDE_LOGIN === '1',
     vividKeySource,
-    advisor: process.env.VDESK_ADVISOR ?? s.advisor ?? DEFAULT_ADVISOR,
+    advisor: process.env.VDESK_ADVISOR ?? served(s.advisor ?? DEFAULT_ADVISOR, DEFAULT_ADVISOR),
     executor: process.env.VDESK_EXECUTOR ?? s.executor ?? DEFAULT_EXECUTOR,
     turnCreditCap: process.env.VDESK_TURN_CAP ? Number(process.env.VDESK_TURN_CAP) : s.turnCreditCap ?? DEFAULT_TURN_CAP,
     keyStorage: canEncrypt() ? 'encrypted' : 'session',

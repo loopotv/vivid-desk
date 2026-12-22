@@ -111,12 +111,13 @@ function createWindow() {
   win.on('closed', () => { win = null; });
 }
 
-ipcMain.handle('settings:get', async () => ({ ...getSettings(), models: await listModels() }));
+ipcMain.handle('settings:get', async () => { const models = await listModels(); return { ...getSettings(), models }; });
 /** slug: the project whose chat switched Automatica on; only its waiting spend goes ahead. */
 ipcMain.handle('settings:set', async (_e, patch: SettingsPatch, slug?: string) => {
   const s = setSettings(patch);
   if (patch.confirmSpend === false && slug) approvePendingSpend(slug);
-  return { ...s, models: await listModels() };
+  const models = await listModels();
+  return { ...s, ...getSettings(), models };
 });
 ipcMain.handle('settings:checkKey', (_e, kind: 'vivid' | 'anthropic', key: string) => checkKey(kind, key));
 ipcMain.handle('account:get', async () => {
