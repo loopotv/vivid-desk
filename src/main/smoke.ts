@@ -148,6 +148,7 @@ export async function smoke(win: BrowserWindow, shot: string) {
     const pairs: Array<[string, string, string]> = [
       ['claude-fable-5-2', 'claude-sonnet-5-5', 'claude-sonnet-5-5'], ['claude-opus-5-5', 'claude-haiku-5-5', 'claude-haiku-5-5'],
       ['claude-sonnet-5-5', 'claude-sonnet-5-5', ''], ['claude-haiku-5-5', 'claude-sonnet-5-5', ''], ['claude-fable-5-2', '', ''],
+      ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-6'], ['claude-sonnet-5-6', 'claude-sonnet-5-5', ''],
     ];
     const bad = pairs.filter(([m, e, want]) => executorFor(m, e) !== want);
     const on = systemPrompt('claude', false, true), off = systemPrompt('claude');

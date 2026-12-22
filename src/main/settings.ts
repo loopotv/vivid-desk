@@ -53,6 +53,8 @@ export const DEFAULT_TURN_CAP = 20;
 export interface ModelOption { id: string; label: string; engine: 'claude' | 'vivid'; note?: string }
 /** Claude through the Agent SDK (Anthropic API key; Claude Code login only with VDESK_CLAUDE_LOGIN=1). */
 export const CLAUDE_MODELS: ModelOption[] = [
+  { id: 'claude-opus-5-6', label: 'Opus 5.6', engine: 'claude' },
+  { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', engine: 'claude' },
   { id: 'claude-opus-5-5', label: 'Opus 5.5', engine: 'claude' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', engine: 'claude' },
   { id: 'claude-fable-5-2', label: 'Fable 5.2', engine: 'claude' },
